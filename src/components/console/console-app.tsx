@@ -154,7 +154,7 @@ export function ConsoleApp() {
     <header className="workspace-header"><div className="workspace-header-inner">
       <Brand /><nav className="workspace-nav" aria-label="Workspace">
         <button disabled={editorBusy} className={tab === 'access' ? 'active' : ''} aria-current={tab === 'access' ? 'page' : undefined} onClick={() => { if (tab !== 'access') guard(() => setTab('access')); }}><Icon name="key" size={16} />Connect Claude</button>
-        {session.employee.isAdmin && <button disabled={editorBusy} className={tab === 'knowledge' ? 'active' : ''} aria-current={tab === 'knowledge' ? 'page' : undefined} onClick={() => { if (tab !== 'knowledge') guard(() => setTab('knowledge')); }}><Icon name="book" />Knowledge</button>}
+        {(session.employee.isAdmin || session.employee.isAnalyst) && <button disabled={editorBusy} className={tab === 'knowledge' ? 'active' : ''} aria-current={tab === 'knowledge' ? 'page' : undefined} onClick={() => { if (tab !== 'knowledge') guard(() => setTab('knowledge')); }}><Icon name="book" />Knowledge</button>}
         {session.employee.isAdmin && <button disabled={editorBusy} className={tab === 'prompts' ? 'active' : ''} aria-current={tab === 'prompts' ? 'page' : undefined} onClick={() => { if (tab !== 'prompts') guard(() => setTab('prompts')); }}><Icon name="file" />Prompts</button>}
       </nav>
       <div className="workspace-account"><span className="avatar" aria-hidden="true">{initials}</span><div><strong>{session.employee.name || 'Team member'}</strong><span>{session.employee.email}</span></div><button className="icon-button" aria-label="Sign out" title="Sign out" disabled={logoutBusy || editorBusy} onClick={() => guard(() => void logout())}><Icon name="logout" size={17} /></button></div>

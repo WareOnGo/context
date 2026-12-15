@@ -169,7 +169,7 @@ async function updatePage(client: PoolClient, id: string, value: unknown) {
   return { page: parsePage(rows[0], id) };
 }
 
-/** Browser-only administrative surface; employee agent endpoints remain read-only. */
+/** Browser-only knowledge editor for admins and Analysts; agent endpoints remain read-only. */
 export async function handleConsoleKnowledgeRequest(request: Request, id?: string, dependencies: Partial<Dependencies> = {}): Promise<Response> {
   const deps = { ...defaults, ...dependencies };
   let employeeId: number | undefined;
@@ -183,7 +183,7 @@ export async function handleConsoleKnowledgeRequest(request: Request, id?: strin
     const mutation = request.method !== 'GET';
     if (mutation) deps.origin(request);
     // Reject anonymous/expired sessions without consuming a shared pool socket;
-    // current roster identity and admin status are still checked in the transaction.
+    // current roster identity and knowledge access are still checked in the transaction.
     deps.session(request);
     const enabled = process.env.CONTEXT_CONSOLE_WRITES_ENABLED === 'true';
     // Consume and bound the network body before checking out the shared database socket.
@@ -196,7 +196,9 @@ export async function handleConsoleKnowledgeRequest(request: Request, id?: strin
     const result = await transaction(async client => {
       const identity = await deps.identity(request, client);
       employeeId = identity.employeeId;
-      if (identity.isAdmin !== true) throw new HttpError(403, 'ADMIN_REQUIRED', 'Administrator access is required to edit knowledge.');
+      if (identity.isAdmin !== true && identity.isAnalyst !== true) {
+        throw new HttpError(403, 'CONSOLE_ACCESS_DENIED', 'Administrator or Analyst access is required to read and edit knowledge in the console.');
+      }
       if (mutation && !enabled) {
         throw new HttpError(503, 'CONSOLE_SETUP_REQUIRED', 'Knowledge editing is not enabled yet. An administrator must complete console setup and enable writes.');
       }

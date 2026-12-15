@@ -1,5 +1,7 @@
 # Employee authentication and access review
 
+Policy update, 2026-12-16: Analysts now share admins' knowledge-console read/write access, including drafts and publication. Prompt administration remains admin-only. The historical findings below describe the earlier policy; see the [current console permissions](../README.md#access-and-data-handling) for the updated behavior.
+
 Reviewed 2026-09-30. The original incident baseline was `9f17fac`; Analyst access subsequently shipped in Context Engine `bd02d79`, dashboard backend `9c58587` and frontend `d3c340c`. This follow-up reviews and hardens browser authentication, console authorization, API keys, MCP OAuth, CRM/analytics boundaries and the dashboard's employee capability flow. The hardening changes below ship with the parallel signed Ramesh auth path; the explicit security rollout is required before deployment. Audit reads were bounded and read-only; adversarial database tests used a disposable local PostgreSQL instance and synthetic identities. Account-specific observations remain outside tracked documentation.
 
 ## Incident diagnosis

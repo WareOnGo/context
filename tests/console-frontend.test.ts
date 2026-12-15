@@ -14,7 +14,7 @@ describe('console lifecycle boundaries', () => {
     const session = { employee: { email: 'employee@wareongo.com', name: 'Example', isAdmin: true, isAnalyst: true, scopes: ['knowledge:read', 'crm:read'] }, apiBaseUrl: 'https://example.test/api/v1', capabilities: { writesEnabled: true } };
     const original = consoleSessionKey(session);
     expect(consoleSessionKey({ ...session, employee: { ...session.employee, name: 'Changed name', scopes: ['crm:read', 'knowledge:read'] } })).toBe(original);
-    for (const change of [{ email: 'other@wareongo.com' }, { isAdmin: false }, { scopes: ['knowledge:read'] }]) expect(consoleSessionKey({ ...session, employee: { ...session.employee, ...change } })).not.toBe(original);
+    for (const change of [{ email: 'other@wareongo.com' }, { isAdmin: false }, { isAnalyst: false }, { scopes: ['knowledge:read'] }]) expect(consoleSessionKey({ ...session, employee: { ...session.employee, ...change } })).not.toBe(original);
     expect(consoleSessionKey({ ...session, capabilities: { writesEnabled: false } })).not.toBe(original);
   });
 });

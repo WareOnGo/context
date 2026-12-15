@@ -94,14 +94,37 @@ describe('console knowledge access and read responses', () => {
     expect(test.query.mock.calls[0][0]).not.toContain(metadata.id);
   });
 
-  it.each(['GET', 'POST', 'PUT'])('blocks non-admin %s without reading or writing knowledge', async method => {
+  it.each(['GET', 'POST', 'PUT'])('blocks employees without admin or Analyst access on %s without reading or writing knowledge', async method => {
     vi.stubEnv('CONTEXT_CONSOLE_WRITES_ENABLED', 'true');
     const test = setup();
     test.identity.mockResolvedValueOnce({ employeeId: 7, email: 'employee@example.invalid', name: 'Employee', isAdmin: false, isAnalyst: false, scopes: ['knowledge:read'] });
     const response = await handleConsoleKnowledgeRequest(request(method, payload), method === 'PUT' ? metadata.id : undefined, test.dependencies);
     expect(response.status).toBe(403);
-    expect(await response.json()).toMatchObject({ error: { code: 'ADMIN_REQUIRED' } });
+    expect(await response.json()).toMatchObject({ error: { code: 'CONSOLE_ACCESS_DENIED' } });
     expect(test.query).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { operation: 'list drafts', method: 'GET', id: undefined, body: undefined, rows: [metadata], status: 200, result: { pages: [metadata] } },
+    { operation: 'read a draft', method: 'GET', id: metadata.id, body: undefined, rows: [stored], status: 200, result: { page: stored } },
+    { operation: 'create a draft', method: 'POST', id: undefined, body: payload, rows: [stored], status: 201, result: { page: stored } },
+    { operation: 'publish an edited page and change reader scopes', method: 'PUT', id: metadata.id,
+      body: { ...payload, body: 'Edited by an Analyst.', status: 'reviewed', scopes: ['knowledge:read', 'warehouses:read'], revision: metadata.revision },
+      rows: [{ ...stored, body: 'Edited by an Analyst.', status: 'reviewed', scopes: ['knowledge:read', 'warehouses:read'] }], status: 200,
+      result: { page: { ...stored, body: 'Edited by an Analyst.', status: 'reviewed', scopes: ['knowledge:read', 'warehouses:read'] } } },
+    { operation: 'withdraw a page to draft', method: 'PUT', id: metadata.id,
+      body: { ...payload, status: 'draft', revision: metadata.revision }, rows: [stored], status: 200, result: { page: stored } },
+  ])('allows an Analyst to $operation', async ({ method, id, body, rows, status, result }) => {
+    vi.stubEnv('CONTEXT_CONSOLE_WRITES_ENABLED', 'true');
+    const test = setup(rows);
+    test.identity.mockResolvedValueOnce({ employeeId: 8, email: 'analyst@example.invalid', name: 'Synthetic Analyst',
+      isAdmin: false, isAnalyst: true, scopes: ['knowledge:read', 'crm:read', 'analytics:read'] });
+    const response = await handleConsoleKnowledgeRequest(request(method, body), id, test.dependencies);
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual(result);
+    expect(test.query).toHaveBeenCalledOnce();
+    if (method === 'GET') expect(test.writeTransaction).not.toHaveBeenCalled();
+    else expect(test.writeTransaction).toHaveBeenCalledOnce();
   });
 
   it('rechecks access on every request and rejects a revoked admin session', async () => {
@@ -112,23 +135,24 @@ describe('console knowledge access and read responses', () => {
     expect(test.identity).toHaveBeenCalledTimes(2);
     expect(test.query).toHaveBeenCalledOnce();
   });
-  it('uses the current database admin flag with a real employee session for every knowledge operation', async () => {
+  it.each(['adminAccess', 'analystAccess'] as const)('uses the current database %s flag with a real employee session for every knowledge operation', async permission => {
     vi.stubEnv('CONTEXT_CONSOLE_ORIGIN', origin);
     vi.stubEnv('CONTEXT_SESSION_SECRET', Buffer.alloc(32, 1).toString('base64url'));
     vi.stubEnv('CONTEXT_CONSOLE_WRITES_ENABLED', 'true');
     const employee = { id: 7, email: 'employee@wareongo.com', name: 'Employee', is_active: true,
-      adminAccess: true, dashboardAccess: false, twenty_user_id: null };
+      adminAccess: false, analystAccess: false, dashboardAccess: false, twenty_user_id: null };
+    employee[permission] = true;
     const query = vi.fn(async (sql: string) => ({ rows: sql.includes('session_revocations') ? [] : sql.includes('VerifiedNumber') ? [employee] : [metadata] }));
     const client = { query } as unknown as PoolClient;
     const transaction = async <T>(work: (client: PoolClient) => Promise<T>) => work(client);
     const cookie = consoleCookie('session', createConsoleSession({ employeeId: 7, email: employee.email, name: employee.name,
-      isAdmin: true, isAnalyst: true, scopes: ['knowledge:read'] }, 'google:107654321012345678901'), 28800).split(';')[0];
+      isAdmin: employee.adminAccess, isAnalyst: true, scopes: ['knowledge:read'] }, 'google:107654321012345678901'), 28800).split(';')[0];
     const incoming = (method: string) => {
       const value = request(method, payload); value.headers.set('cookie', cookie); return value;
     };
     const dependencies = { readTransaction: transaction, writeTransaction: transaction };
     expect((await handleConsoleKnowledgeRequest(incoming('GET'), undefined, dependencies)).status).toBe(200);
-    employee.adminAccess = false;
+    employee[permission] = false;
     for (const method of ['GET', 'POST', 'PUT']) {
       expect((await handleConsoleKnowledgeRequest(incoming(method), method === 'PUT' ? metadata.id : undefined, dependencies)).status).toBe(403);
     }

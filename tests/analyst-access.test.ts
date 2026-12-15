@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rosterReadScopes, resolvePrincipal, type KeyRegistration } from '../src/lib/auth';
 import { resolveConsoleEmployee, type ConsoleIdentity } from '../src/lib/console-auth';
 import { handleConsolePromptsRequest } from '../src/lib/console-prompts';
-import { handleConsoleKnowledgeRequest } from '../src/lib/console-knowledge';
 
 const admin = { id: 1, email: 'admin@wareongo.com', name: 'Synthetic admin', is_active: true,
   adminAccess: true, analystAccess: false, dashboardAccess: false, twenty_user_id: null };
@@ -54,13 +53,12 @@ describe('employee, Analyst and admin permission boundaries', () => {
     expect(principal).toMatchObject({ isAnalyst: true, scopes: ['knowledge:read'] });
   });
 
-  it.each(['prompts', 'knowledge'])('denies an Analyst the admin %s API', async name => {
+  it.each(['GET', 'PUT'])('denies an Analyst %s access to the admin prompts API', async method => {
     const db = database();
     const deps = { readTransaction: db.transaction, writeTransaction: db.transaction,
       session: vi.fn(), identity: vi.fn(async () => ({ ...actor, isAdmin: false })), origin: vi.fn() };
-    const req = new Request(`${origin}/api/console/${name}`);
-    const response = name === 'prompts' ? await handleConsolePromptsRequest(req, deps)
-      : await handleConsoleKnowledgeRequest(req, undefined, deps);
+    const req = new Request(`${origin}/api/console/prompts`, { method });
+    const response = await handleConsolePromptsRequest(req, deps);
     expect(response.status).toBe(403); expect(db.query).not.toHaveBeenCalled();
   });
 });

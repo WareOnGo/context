@@ -75,7 +75,7 @@ async function mockConsole(page: Page, options: { admin?: boolean; analyst?: boo
       if (method === 'POST') key = { ...key, token: rotatedToken };
       return reply({ key });
     }
-    if (path.startsWith('/api/console/knowledge') && !(options.control?.admin ?? admin)) return reply({ error: { code: 'ADMIN_REQUIRED', message: 'Administrator access is required to edit knowledge.' } }, 403);
+    if (path.startsWith('/api/console/knowledge') && !(options.control?.admin ?? admin) && !(options.control?.analyst ?? options.analyst ?? false)) return reply({ error: { code: 'CONSOLE_ACCESS_DENIED', message: 'Administrator or Analyst access is required to read and edit knowledge in the console.' } }, 403);
     if (path === '/api/console/knowledge') {
       if (method === 'GET') return reply({ pages: [currentPage, ...additionalPages] });
       const body = request.postDataJSON();
@@ -314,13 +314,13 @@ test('another tab logout clears the previously loaded employee key', async ({ pa
   await expect(page.getByRole('link', { name: 'Continue with Google' })).toBeVisible();
 });
 
-test('live administrator denial clears stale knowledge and permissions', async ({ page }) => {
-  const control = { signedIn: true, admin: true };
+for (const role of ['admin', 'analyst'] as const) test(`live ${role} denial clears stale knowledge and permissions`, async ({ page }) => {
+  const control = { signedIn: true, admin: role === 'admin', analyst: role === 'analyst' };
   await mockConsole(page, { control });
   await page.getByRole('button', { name: 'Knowledge', exact: true }).click();
   await page.getByRole('button', { name: /Sample guide/ }).click();
   await expect(page.getByLabel('Markdown content')).toHaveValue(fixturePage.body);
-  control.admin = false;
+  control[role] = false;
   await page.getByRole('button', { name: 'Refresh page list' }).click();
   await expect(page.getByLabel('Markdown content')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Knowledge', exact: true })).toHaveCount(0);
@@ -359,11 +359,34 @@ test('an expired open-page key is removed without polling the database', async (
 });
 
 
-test('Analyst connection explains broad read access without showing admin editing', async ({ page }) => {
+test('Analyst connection explains broad read access and offers knowledge editing', async ({ page }) => {
   await mockConsole(page, { analyst: true, employeeScopes: ['knowledge:read', 'crm:read', 'analytics:read'] });
   await expect(page.locator('.admin-badge')).toHaveText('Analyst');
-  await expect(page.getByRole('button', { name: 'Knowledge', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Knowledge', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Prompts', exact: true })).toHaveCount(0);
   await expect(page.getByText('Analyst access includes all CRM leads. Personal views need a linked Twenty account.')).toBeVisible();
   await expect(page.getByText('Website and Ads analytics is included with Analyst access.')).toBeVisible();
+});
+
+test('Analyst reads, edits, withdraws, and creates published knowledge pages', async ({ page }) => {
+  const mutations = await mockConsole(page, { analyst: true, expiresAt: '2099-01-01T00:00:00Z' });
+  await page.getByRole('button', { name: 'Knowledge', exact: true }).click();
+  await page.getByRole('button', { name: /Sample guide/ }).click();
+  await expect(page.getByLabel('Markdown content')).toHaveValue(fixturePage.body);
+  await page.getByLabel('Markdown content').fill('Updated knowledge from an Analyst.');
+  await page.getByLabel('Publication status').selectOption('draft');
+  await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Save draft', exact: true })).toBeDisabled();
+  expect(mutations[0]).toMatchObject({ method: 'PUT', body: {
+    id: 'sample-guide', body: 'Updated knowledge from an Analyst.', status: 'draft', revision: '123',
+  } });
+  await page.getByRole('button', { name: 'New page', exact: true }).click();
+  await page.getByLabel('Page title').fill('Analyst guide');
+  await page.getByLabel('Summary', { exact: false }).fill('Synthetic Analyst guide.');
+  await page.getByLabel('Markdown content').fill('A new guide created by an Analyst.');
+  await page.getByLabel('Publication status').selectOption('reviewed');
+  await page.getByRole('button', { name: 'Save & publish', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Save changes', exact: true })).toBeDisabled();
+  expect(mutations[1]).toMatchObject({ method: 'POST', body: { id: 'analyst-guide', status: 'reviewed' } });
+  await expect(page.getByRole('button', { name: 'Prompts', exact: true })).toHaveCount(0);
 });
