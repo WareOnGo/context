@@ -79,7 +79,7 @@ export function resolveCallDates(input: CallFilters, now: Date) {
 const timestamp = z.string().datetime();
 const count = z.number().int().nonnegative();
 const caller = z.object({ email: z.string(), name: z.string().nullable(), active: z.boolean().nullable() });
-const coverage = z.object({
+export const coverage = z.object({
   scope: z.literal('whole_source'), manual_attempts: count, first_audit_at: timestamp.nullable(),
   assignments_without_audit: count, employee_callers: count, linked_employee_callers: count,
   callyzer_last_success_at: timestamp.nullable(), callyzer_status: z.enum(['unavailable', 'stale', 'recent_import']),

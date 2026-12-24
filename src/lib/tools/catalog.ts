@@ -1,8 +1,10 @@
 /** Server-owned catalogue. Browser-safe metadata; no credentials or handlers. */
 import { NOTE_DELETE_RECOVERY_GUIDANCE, WAREHOUSE_EVIDENCE_GUIDANCE } from './guidance';
 import type { Scope } from '../auth';
+import { insightCatalog } from './call-insights';
 
 export const TOOL_CATALOG = {
+  ...insightCatalog,
   review_pipeline_summary: {
     title: 'Summarize warehouse review progress', group: 'Review pipeline', capability: 'reviews', platforms: ['claude', 'whatsapp'], loading: 'deferred',
     description: 'Admin or Analyst access: read warehouse review backlog by stage and employee, event activity with paired IST dates, or current AI finding decisions. Use summary for totals. Warehouses, reviews, fields and events are distinct; groups can overlap. Candidate approval, confirmed handoff and native verification are separate steps. Approval alone leaves AI review pending; ASSIGNED_LOCAL is staged only, and linked_review_id identifies a created native review. Waiting age is current-stage elapsed time, not effort or an SLA. AI outcomes are selected findings, not population accuracy. No writes.',

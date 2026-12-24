@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { authenticateRequestKey, findDatabaseKey, parseKeyRegistry, resolvePrincipal, type KeyRegistration, type Scope } from './auth';
+import { INSIGHTS_SCOPE, authenticateRequestKey, findDatabaseKey, parseKeyRegistry, resolvePrincipal, type KeyRegistration, type Scope } from './auth';
 import { consoleOrigin, requireConsoleOrigin } from './console-auth';
 import { withConsoleWriteTransaction, withReadOnlyTransaction } from './db';
 import { HttpError } from './errors';
@@ -197,6 +197,8 @@ async function approve(request: Request, deps: McpOAuthDependencies) {
     const key = await authenticateRequestKey(keyRequest, hash => findDatabaseKey(client, hash));
     const principal = await resolvePrincipal(client, key);
     const scopes = authorization.scopes.filter(scope => key.scopes.includes(scope) && principal.scopes.includes(scope));
+    if (scopes.includes(INSIGHTS_SCOPE) && (scopes.length !== 1 || authorization.redirectUri !== 'https://claude.ai/api/mcp/auth_callback'))
+      oauthFail('invalid_scope', 'Call insights requires the dedicated Claude connection.', 403);
     if (!scopes.length) oauthFail('invalid_scope', 'This employee has none of the requested permissions.', 403);
     deps.limit(`authorize:${key.id}`, 20);
     const lock = (await client.query('SELECT pg_try_advisory_xact_lock(1784056941, 1802406256) AS locked')).rows[0];

@@ -7,9 +7,12 @@ import { hasAnalystAccess, readRosterEmployees } from './employee-access';
 
 export const READ_SCOPES = ['knowledge:read', 'warehouses:read', 'crm:read', 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read'] as const;
 /** Supported permissions are not defaults: writes always need an explicit credential grant. */
-export const SCOPES = [...READ_SCOPES, 'gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:write'] as const;
+// This separate, single-purpose credential is never issued by routine console rotation.
+export const INSIGHTS_SCOPE = 'calls.insights:read' as const;
+export const OAUTH_READ_SCOPES = [...READ_SCOPES, INSIGHTS_SCOPE] as const;
+export const SCOPES = [...OAUTH_READ_SCOPES, 'gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:write'] as const;
 /** Grants only Ramesh's signed key registration can carry. Never advertised to OAuth clients or
- * console keys: their stored grants are constrained to SCOPES. */
+ * console keys. Console issuance remains limited to READ_SCOPES. */
 export const RAMESH_ONLY_SCOPES = ['crm.requirements:write'] as const;
 export type Scope = typeof SCOPES[number] | typeof RAMESH_ONLY_SCOPES[number];
 export type Principal = { employeeId: number; email: string; scopes: Scope[]; keyId: string; twentyUserId?: string | null; isAnalyst: boolean;
@@ -20,7 +23,7 @@ const registration = z.object({
   hash: z.string().regex(/^[a-f0-9]{64}$/),
   employeeEmail: z.string().email().transform(v => v.toLowerCase()),
   employeeId: z.number().int().positive().safe().optional(),
-  scopes: z.array(z.enum(SCOPES)).min(1).max(SCOPES.length).refine(scopes => new Set(scopes).size === scopes.length),
+  scopes: z.array(z.enum(SCOPES)).min(1).max(SCOPES.length).refine(scopes => new Set(scopes).size === scopes.length && (!scopes.includes(INSIGHTS_SCOPE) || scopes.length === 1)),
   expiresAt: z.string().datetime(),
 }).strict();
 export type KeyRegistration = Omit<z.infer<typeof registration>, 'scopes'> & { scopes: Scope[]; source?: 'database'; employeeId?: number };
@@ -50,7 +53,7 @@ export function rosterScopes(employee: RosterAccess): Scope[] {
   // Callers establish current active employee identity before intersecting explicit grants.
   scopes.push('mail:drafts');
   if (rosterTwentyUserId(employee)) scopes.push('crm.rfq:write', 'crm.notes:write', 'crm.requirements:write');
-  if (hasAnalystAccess(employee)) scopes.push('cms:write');
+  if (hasAnalystAccess(employee)) scopes.push('cms:write', INSIGHTS_SCOPE);
   return scopes;
 }
 

@@ -1,7 +1,7 @@
 /** Current roster and explicit grants only. No provider, database or model calls. */
 import type { PoolClient } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
-import { READ_SCOPES, SCOPES, parseKeyRegistry, resolvePrincipal, rosterReadScopes, rosterScopes, type KeyRegistration, type Scope } from '../src/lib/auth';
+import { READ_SCOPES, OAUTH_READ_SCOPES, SCOPES, parseKeyRegistry, resolvePrincipal, rosterReadScopes, rosterScopes, type KeyRegistration, type Scope } from '../src/lib/auth';
 import { oauthScopes } from '../src/lib/mcp-oauth-protocol';
 
 const employee = { id: 71, email: 'synthetic@wareongo.com', is_active: true,
@@ -16,7 +16,7 @@ describe('explicit agent-created deal-note capability', () => {
     expect(READ_SCOPES).not.toContain('crm.notes:write');
     expect(rosterReadScopes(employee)).not.toContain('crm.notes:write');
     expect(rosterScopes(employee)).toContain('crm.notes:write');
-    expect(oauthScopes(undefined)).toEqual([...READ_SCOPES]);
+    expect(oauthScopes(undefined)).toEqual([...OAUTH_READ_SCOPES]);
     expect(oauthScopes('crm.notes:write')).toEqual(['crm.notes:write']);
     expect((await resolvePrincipal(client([employee]), key)).scopes).toEqual(['crm.notes:write']);
     for (const scopes of [['knowledge:read'], ['crm:read'], ['crm.rfq:write']] as Scope[][]) {

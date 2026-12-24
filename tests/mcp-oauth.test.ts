@@ -371,9 +371,42 @@ describe('MCP OAuth token lifecycle and employee isolation', () => {
     }
   });
 
+  it('rejects insights on an otherwise trusted non-Claude callback', async () => {
+    const db = database();
+    db.roster.analystAccess = true;
+    const other = 'https://other.example.test';
+    vi.stubEnv('CONTEXT_MCP_ALLOWED_REDIRECT_ORIGINS', other);
+    vi.stubEnv('CONTEXT_API_KEYS_JSON', JSON.stringify([{ ...key, scopes: ['calls.insights:read'] }]));
+    const client = await (await handleMcpOAuthRequest(jsonRequest('/oauth/register', {
+      client_name: 'Other client', redirect_uris: [other + '/callback'],
+    }), 'register', db.deps)).json();
+    const params = new URLSearchParams({ response_type: 'code', client_id: client.client_id, redirect_uri: other + '/callback',
+      resource, code_challenge: challenge, code_challenge_method: 'S256', state: 'test' });
+    const start = await handleMcpOAuthRequest(new Request(origin + '/api/oauth/authorize?' + params), 'authorize', db.deps);
+    expect(start.status).toBe(200);
+    const response = await handleMcpOAuthRequest(jsonRequest('/api/oauth/authorize', {
+      requestHandle: (await start.json()).requestHandle, approve: true, apiKey,
+    }, { Cookie: start.headers.get('set-cookie')!.split(';')[0] }), 'authorize', db.deps);
+    expect(response.status).toBe(403);
+    expect(db.state().grants.size).toBe(0);
+  });
+
+  it('grants the dedicated Claude key only insights and rechecks Analyst access on use', async () => {
+    const db=database();
+    db.roster.analystAccess=true;
+    vi.stubEnv('CONTEXT_API_KEYS_JSON', JSON.stringify([{...key,scopes:['calls.insights:read']}]));
+    const auth=await authorized(db);
+    const issued=await (await exchange(db,auth)).json();
+    expect(issued.scope).toBe('calls.insights:read');
+    const req=accessRequest(issued.access_token);
+    expect((await authenticateMcpRequest(req,db.deps)).scopes).toEqual(['calls.insights:read']);
+    db.roster.analystAccess=false;
+    await expect(authenticateMcpRequest(req,db.deps)).rejects.toMatchObject({status:401});
+  });
+
   it('advertises supported reads and explicit actions while defaulting to reads', () => {
-    const scopes = [...key.scopes, 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read', 'gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:write'];
-    expect(oauthScopes(undefined)).toEqual([...key.scopes, 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read']);
+    const scopes = [...key.scopes, 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read', 'calls.insights:read', 'gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:write'];
+    expect(oauthScopes(undefined)).toEqual([...key.scopes, 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read', 'calls.insights:read']);
     expect(oauthScopes(null)).not.toContain('gis:write');
     expect(oauthScopes(null)).not.toContain('mail:drafts');
     expect(oauthScopes(null)).not.toContain('crm.rfq:write');

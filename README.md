@@ -1,5 +1,7 @@
 # Wareongo Context
 
+[Private CallOnGo analytics for Claude](docs/call-insights.md) uses an isolated `calls.insights:read` credential for Analyst and Admin access. It exposes stable phone UIDs and operational reports. The connection excludes owner identities, numbers, addresses, listing sources and warehouse references.
+
 Read-only caller assignment reports are documented in [call performance setup and semantics](docs/call-performance.md), with scope and implementation boundaries in the [implementation plan](docs/call-performance-plan.md). They require current Analyst access and the explicit `calls.performance:read` grant.
 
 Read-only [warehouse review reports](docs/review-pipeline.md) expose backlog, event activity, AI decisions and bounded history. They require current admin or Analyst access and an explicit `reviews:read` grant. Apply the source reporting views and credential-scope migrations before activation.

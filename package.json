@@ -12,6 +12,7 @@
     "start": "next start",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
+    "test:call-insights": "node scripts/test-call-insights.mjs",
     "test:gui": "playwright test",
     "test:console:live": "CONTEXT_LIVE_CONSOLE_TEST=1 vitest run tests/console-live.test.ts",
     "test:prompts:live": "CONTEXT_LIVE_PROMPTS_TEST=1 vitest run tests/prompts-live.test.ts",

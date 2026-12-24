@@ -69,7 +69,7 @@ export function callAssignmentFilter(input: CallFilters, now: Date) {
     date_from: dates.date_from, date_to: dates.date_to, start_at: dates.start_at, end_before: dates.end_before, filters } };
 }
 
-async function sourceContext(client: PoolClient) {
+export async function sourceContext(client: PoolClient, schema: 'call_performance' | 'call_insights' = 'call_performance') {
   const row = (await client.query<{
     snapshot_at: Date; manual_attempts: number; first_audit_at: Date | null; assignments_without_audit: number;
     employee_callers: number; linked_employee_callers: number; callyzer_accounts: number;
@@ -77,7 +77,7 @@ async function sourceContext(client: PoolClient) {
     warehouse_sync_enabled: boolean; warehouse_sync_initialized: boolean; warehouse_sync_interval_seconds: number | null;
     warehouse_last_success_at: Date | null; warehouse_last_snapshot_at: Date | null; warehouse_sync_has_error: boolean;
     warehouse_sync_has_more: boolean; warehouse_audit_replay_limited: boolean; warehouse_pending_reviews: number;
-  }>('SELECT transaction_timestamp() AS snapshot_at,c.* FROM call_performance.coverage c')).rows[0];
+  }>(`SELECT transaction_timestamp() AS snapshot_at,c.* FROM ${schema}.coverage c`)).rows[0];
   if (!row) throw new HttpError(503, 'CALLS_SOURCE_UNAVAILABLE', 'Call reporting coverage is unavailable.');
   const now = new Date(row.snapshot_at);
   const lastSuccess = iso(row.callyzer_last_success_at);

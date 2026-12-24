@@ -1,12 +1,14 @@
 import { validateAnalyticsCapabilities } from './analytics-query';
 import { readReviewPipeline } from './review-pipeline';
 import { REVIEW_GUIDANCE, REVIEW_SCOPE, validateReviewRequest } from './review-pipeline-query';
+import { readInsights } from './call-insights';
+import { validateInsights } from './call-insights-query';
 import { readCallPerformance } from './call-performance';
 import { CALL_PERFORMANCE_GUIDANCE, CALL_PERFORMANCE_SCOPE, validateCallRequest } from './call-performance-query';
 import { randomUUID } from 'node:crypto';
 import { callCms, cmsInputs, type CmsTool } from './cms-tools';
 import type { PoolClient } from 'pg';
-import { authenticateRequestKey, findDatabaseKey, resolvePrincipal, requireScope, type KeyRegistration, type Principal } from './auth';
+import { INSIGHTS_SCOPE, authenticateRequestKey, findDatabaseKey, resolvePrincipal, requireScope, type KeyRegistration, type Principal } from './auth';
 import { withReadOnlyTransaction } from './db';
 import { HttpError } from './errors';
 import { rateLimit } from './rate-limit';
@@ -41,6 +43,8 @@ const QUERY_GUIDANCE = `Warehouse and CRM dates use Asia/Kolkata and the server 
 
 type ApiDependencies = {
   callPerformance: typeof readCallPerformance;
+  insights: typeof readInsights;
+  claudeInsights?: boolean;
   cmsCall: typeof callCms;
   transaction: <T>(work: (client: PoolClient) => Promise<T>) => Promise<T>;
   authenticate: (request: Request) => KeyRegistration | Promise<KeyRegistration>;
@@ -65,6 +69,7 @@ type ApiDependencies = {
 };
 const defaults: ApiDependencies = {
   callPerformance: readCallPerformance,
+  insights: readInsights,
   cmsCall: callCms,
   transaction: withReadOnlyTransaction,
   authenticate: request => authenticateRequestKey(request, hash => withReadOnlyTransaction(client => findDatabaseKey(client, hash))),
@@ -267,6 +272,12 @@ export async function handleApiRequest(request: Request, path: string[], depende
     }
     if (path.join('/') === 'openapi.json') return Response.json(getOpenApiDocument(), { headers });
     const key = await deps.authenticate(request);
+    const insights = path[0] === 'calls' && path[1] === 'insights';
+    if (insights || key.scopes.includes(INSIGHTS_SCOPE)) {
+      // Only the internal Claude MCP adapter can set this flag. Never accept it in HTTP headers or query parameters.
+      if (!insights || !deps.claudeInsights || key.scopes.length !== 1 || key.scopes[0] !== INSIGHTS_SCOPE)
+        throw new HttpError(403, 'FORBIDDEN', 'Use the dedicated Claude call analytics connection.');
+    }
     keyId = key.id;
     rateLimit(key.id);
     if (path[0] === 'cms') {
@@ -358,12 +369,13 @@ export async function handleApiRequest(request: Request, path: string[], depende
         await deps.revalidateKey?.(client, key);
         const principal = await resolvePrincipal(client, key);
         employeeId = principal.employeeId;
-        requireScope(principal, CALL_PERFORMANCE_SCOPE);
+        requireScope(principal, insights ? INSIGHTS_SCOPE : CALL_PERFORMANCE_SCOPE);
         return principal;
       });
-      const input = validateCallRequest(path, new URL(request.url).searchParams);
       // CallOnGo is a separate database. Release the WAG connection first.
-      callPerformanceValue = await deps.callPerformance(input);
+      const query = new URL(request.url).searchParams;
+      callPerformanceValue = insights ? await deps.insights(validateInsights(path, query))
+        : await deps.callPerformance(validateCallRequest(path, query));
     }
     if (path[0] === 'locations') {
       if (path.join('/') !== 'locations/resolve') throw new HttpError(404, 'NOT_FOUND', 'Endpoint not found.');
@@ -462,7 +474,7 @@ export async function handleApiRequest(request: Request, path: string[], depende
         return { value: analyticsValue, markdown: undefined };
       }
       if (path[0] === 'calls') {
-        requireScope(principal, CALL_PERFORMANCE_SCOPE);
+        requireScope(principal, insights ? INSIGHTS_SCOPE : CALL_PERFORMANCE_SCOPE);
         return { value: callPerformanceValue, markdown: undefined };
       }
       // Recheck identity, grant expiry and revocation before releasing coordinates.

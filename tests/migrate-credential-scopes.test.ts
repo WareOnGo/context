@@ -22,16 +22,18 @@ type CatalogTable = {
   indexes: { definition: string; valid: boolean; ready: boolean }[];
 };
 
-function existingCatalog(kind: 'console' | 'mcp', options: { wrongSignature?: boolean; privacy?: boolean; analytics?: boolean; gis?: boolean; mail?: boolean; rfq?: boolean; allPrevious?: boolean; cms?: boolean; calls?: boolean } = {}) {
+function existingCatalog(kind: 'console' | 'mcp', options: { wrongSignature?: boolean; privacy?: boolean; analytics?: boolean; gis?: boolean; mail?: boolean; rfq?: boolean; allPrevious?: boolean; cms?: boolean; calls?: boolean; reviews?: boolean } = {}) {
   const schema = kind === 'console' ? 'context_auth_private' : 'context_mcp_private';
   const schemaMarker = kind === 'console' ? 'context-console-auth-schema-v1' : 'context-mcp-oauth-schema-v1';
   const tableMarker = kind === 'console' ? 'context-console-employee-keys-v1:' : 'context-mcp-oauth-table-v1:';
   const signature = (table: CatalogTable) => createHash('sha256').update(JSON.stringify({
     columns: table.columns, constraints: table.constraints, ...(kind === 'mcp' ? { indexes: table.indexes } : {}),
   })).digest('hex');
-  const previousCalls = CREDENTIAL_SCOPE_CHECK.replace('BETWEEN 1 AND 12', 'BETWEEN 1 AND 11')
+  const previousReviews = CREDENTIAL_SCOPE_CHECK.replace('BETWEEN 1 AND 13', 'BETWEEN 1 AND 12')
+    .replace(", 'calls.insights:read'", '').replace(/\s*\+ CASE WHEN 'calls\.insights:read' = ANY\(scopes\) THEN 1 ELSE 0 END/, '');
+  const previousCalls = previousReviews.replace('BETWEEN 1 AND 12', 'BETWEEN 1 AND 11')
     .replace(", 'reviews:read'", '').replace(/\s*\+ CASE WHEN 'reviews:read' = ANY\(scopes\) THEN 1 ELSE 0 END/, '');
-  const oldScopeCheck = options.calls ? previousCalls : options.cms
+  const oldScopeCheck = options.reviews ? previousReviews : options.calls ? previousCalls : options.cms
     ? previousCalls.replace('BETWEEN 1 AND 11', 'BETWEEN 1 AND 10').replace(", 'calls.performance:read'", '').replace(/\s*\+ CASE WHEN 'calls\.performance:read' = ANY\(scopes\) THEN 1 ELSE 0 END/, '')
     : options.allPrevious
     ? "CHECK (cardinality(scopes) BETWEEN 1 AND 7 AND scopes <@ ARRAY['knowledge:read', 'warehouses:read', 'crm:read', 'analytics:read', 'gis:write', 'mail:drafts', 'crm.rfq:write']::text[])"
@@ -91,6 +93,11 @@ describe.each([
   { kind: 'console' as const, migrate: migrateConsoleStorage, upgraded: ['employee_api_keys'] },
   { kind: 'mcp' as const, migrate: migrateMcpOAuthStorage, upgraded: ['oauth_clients', 'oauth_grants'] },
 ])('$kind credential scope migration', ({ kind, migrate, upgraded }) => {
+  if (kind === 'mcp') it('upgrades deployed review scopes for explicit isolated analytics grants',async () => {
+    const {client,queries} = existingCatalog(kind,{reviews:true});
+    await migrate(client);
+    expect(queries.mock.calls.filter(([sql]) => sql.startsWith('ALTER TABLE') && sql.includes('calls.insights:read'))).toHaveLength(2);
+  });
   it.each([{ analytics: false }, { analytics: true }, { gis: true }, { mail: true }, { rfq: true }, { allPrevious: true }, { cms: true }, { calls: true }])('upgrades only verified locked constraints, preserving rows and idempotency (%j)', async previous => {
     const { client, queries, catalog } = existingCatalog(kind, previous);
     await migrate(client);
@@ -99,7 +106,8 @@ describe.each([
     expect(alterations).toHaveLength(upgraded.length);
     for (const name of upgraded) {
       const alteration = alterations.find(sql => sql.includes(`.${name}`))!;
-      expect(alteration).toContain('BETWEEN 1 AND 12');
+      expect(alteration).toContain(kind === 'mcp' ? 'BETWEEN 1 AND 13' : 'BETWEEN 1 AND 12');
+      expect(alteration.includes('calls.insights:read')).toBe(kind === 'mcp');
       expect(alteration).toContain('reviews:read');
       expect(alteration).toContain('calls.performance:read');
       expect(alteration).toContain('cms:read');
