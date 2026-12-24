@@ -9,8 +9,7 @@ export const READ_SCOPES = ['knowledge:read', 'warehouses:read', 'crm:read', 'an
 /** Supported permissions are not defaults: writes always need an explicit credential grant. */
 // This separate, single-purpose credential is never issued by routine console rotation.
 export const INSIGHTS_SCOPE = 'calls.insights:read' as const;
-export const OAUTH_READ_SCOPES = [...READ_SCOPES, INSIGHTS_SCOPE] as const;
-export const SCOPES = [...OAUTH_READ_SCOPES, 'gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:write'] as const;
+export const SCOPES = [...READ_SCOPES, INSIGHTS_SCOPE, 'gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:write'] as const;
 /** Grants only Ramesh's signed key registration can carry. Never advertised to OAuth clients or
  * console keys. Console issuance remains limited to READ_SCOPES. */
 export const RAMESH_ONLY_SCOPES = ['crm.requirements:write'] as const;

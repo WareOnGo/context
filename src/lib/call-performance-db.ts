@@ -3,6 +3,9 @@ import { attachDatabasePool } from '@vercel/functions';
 import { HttpError } from './errors';
 
 const globalDatabase = globalThis as unknown as { callPerformancePool?: Pool; callInsightsPool?: Pool };
+// Keep live, all-history reports bounded within the 45s route budget. The
+// smaller assignment-only reader retains its original limit.
+const reportTimeout = (reader: Reader) => reader === 'call_insights_reader' ? 24000 : 4000;
 function logSourceError(phase: 'connect' | 'transaction' | 'rollback' | 'idle', error: unknown) {
   const code = error instanceof Error && 'code' in error ? error.code : undefined;
   const sqlstate = error instanceof DatabaseError && typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) ? code : undefined;
@@ -28,7 +31,7 @@ export function callDatabaseOptions(env: Record<string, string | undefined> = pr
     connectionString: url.toString(), ssl: { rejectUnauthorized: true,
       ...(env.CONTEXT_CALLS_SSL_CA ? { ca: env.CONTEXT_CALLS_SSL_CA.replace(/\\n/g, '\n') } : {}) },
     max: 1, min: 0, idleTimeoutMillis: 30000, connectionTimeoutMillis: 5000,
-    maxLifetimeSeconds: 300, allowExitOnIdle: true, statement_timeout: 4000, query_timeout: 5000,
+    maxLifetimeSeconds: 300, allowExitOnIdle: true, statement_timeout: reportTimeout(reader), query_timeout: reportTimeout(reader) + 1000,
     application_name: reader === 'call_insights_reader' ? 'context-call-insights' : 'context-call-performance',
   };
 }
@@ -59,7 +62,7 @@ async function readWithRole<T>(work: (client: PoolClient) => Promise<T>, reader:
   let destroy = false;
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    await client.query("SET LOCAL statement_timeout = '4000ms'");
+    await client.query(`SET LOCAL statement_timeout = '${reportTimeout(reader)}ms'`);
     await client.query("SET LOCAL lock_timeout = '1000ms'");
     await client.query("SET LOCAL idle_in_transaction_session_timeout = '6000ms'");
     const role = (await client.query(`SELECT rolname,rolsuper,rolbypassrls,rolcreaterole,rolcreatedb,rolreplication,
@@ -69,7 +72,7 @@ async function readWithRole<T>(work: (client: PoolClient) => Promise<T>, reader:
       || [role.rolsuper,role.rolbypassrls,role.rolcreaterole,role.rolcreatedb,role.rolreplication,role.memberships].some(flag => flag !== false)) {
       throw new HttpError(503, 'CALLS_CONFIGURATION', 'The call reporting reader is not configured safely.');
     }
-    if (reader === 'call_insights_reader') await client.query('SET LOCAL jit=off');
+    if (reader === 'call_insights_reader') await client.query("SET LOCAL jit=off; SET LOCAL work_mem='16MB'");
     const result = await work(client);
     await client.query('COMMIT');
     return result;

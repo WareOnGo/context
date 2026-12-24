@@ -12,7 +12,7 @@ import { handleApiRequest } from './api';
 import { crmTextGuidance } from './crm-presentation';
 import { insightInput, insightOutput, guidance as insightGuidance } from './call-insights-query';
 import { insightReports, insightCatalog } from './tools/call-insights';
-import { INSIGHTS_SCOPE, OAUTH_READ_SCOPES, type KeyRegistration, type Scope } from './auth';
+import { INSIGHTS_SCOPE, READ_SCOPES, type KeyRegistration, type Scope } from './auth';
 import { consoleOrigin } from './console-auth';
 import { HttpError } from './errors';
 import { authenticateMcpRequest, revalidateMcpGrant } from './mcp-oauth';
@@ -224,7 +224,7 @@ function registerTools(server: McpServer, key: KeyRegistration, request: Request
     for (const [name, value] of Object.entries(args)) if (value !== undefined) url.searchParams.set(name, String(value));
     // Invoke the existing read boundary in-process, retaining scope, live CRM
     // authorization, roster/key revalidation, sanitization and bounded transactions.
-    const response = await read(new Request(url, { signal: request.signal }), path, { authenticate: () => key, revalidateKey, ...(platform === 'claude' && key.scopes.includes(INSIGHTS_SCOPE) ? { claudeInsights: true } : {}) });
+    const response = await read(new Request(url, { signal: request.signal }), path, { authenticate: () => key, revalidateKey });
     const body = await response.json() as Record<string, unknown>;
     if (response.ok && project) body.data = project(body.data as Record<string, unknown>);
     if (response.ok) {
@@ -258,8 +258,7 @@ function registerTools(server: McpServer, key: KeyRegistration, request: Request
         body.error = { ...error, recovery: analyticsRecovery(error.code, response.status) };
       }
     }
-    // Private reports have no public REST endpoint. Cite the tool without filters.
-    const source_path = path[0] === 'calls' && path[1] === 'insights' ? '/mcp#' + toolName : citation.pathname + citation.search;
+    const source_path = citation.pathname + citation.search;
     const result = { source_path, status: response.status, ...body as Record<string, unknown> };
     const recovery = (body.error as { recovery?: { retryable: boolean } } | undefined)?.recovery;
     if (!response.ok && recovery?.retryable !== false && response.headers.has('retry-after')) {
@@ -270,10 +269,11 @@ function registerTools(server: McpServer, key: KeyRegistration, request: Request
   };
   const register = toolRegistrar(server, key, prompts, platform);
   const allowed = (scope: Scope) => key.scopes.includes(scope);
-  // A restricted connection has no other tools, even if an administrator changes
-  // prompt platforms. The same isolation is enforced again at the read boundary.
-  if (allowed(INSIGHTS_SCOPE)) {
-    if (platform !== 'claude' || key.scopes.length !== 1) return;
+  // Standard Claude connections inherit reports through their existing call-read grant.
+  // Optional insights-only keys still cannot discover anything else.
+  const isolated = allowed(INSIGHTS_SCOPE);
+  if (isolated && key.scopes.length !== 1) return;
+  if (platform === 'claude' && (isolated || allowed('calls.performance:read'))) {
     for (const report of insightReports) {
       const name = ('call_insights_'+report) as keyof typeof insightCatalog;
       if (!toolPlatforms(name,prompts).includes(platform)) continue;
@@ -281,8 +281,8 @@ function registerTools(server: McpServer, key: KeyRegistration, request: Request
         outputSchema: output(insightOutput(report)), annotations },
         args => call(name,['calls','insights',report],args));
     }
-    return;
   }
+  if (isolated) return;
   const cmsWrites: Array<{ name: string; scopes: Scope[] }> = [];
   if (cmsAvailability() && allowed('cms:read')) for (const name of Object.keys(cmsInputs) as CmsTool[]) {
     const write = name === 'cms_fill_empty_drafts' || name === 'cms_edit_drafts';
@@ -664,7 +664,7 @@ export async function handleMcpRequest(request: Request, overrides: Partial<McpD
     return response;
   } catch (error) {
     const safe = error instanceof HttpError ? error : new HttpError(503, 'MCP_UNAVAILABLE', 'The context connector is temporarily unavailable.');
-    if (safe.status === 401) headers.set('WWW-Authenticate', overrides.authenticationChallenge ?? `Bearer resource_metadata="${consoleOrigin()}/.well-known/oauth-protected-resource", scope="${OAUTH_READ_SCOPES.join(' ')}"`);
+    if (safe.status === 401) headers.set('WWW-Authenticate', overrides.authenticationChallenge ?? `Bearer resource_metadata="${consoleOrigin()}/.well-known/oauth-protected-resource", scope="${READ_SCOPES.join(' ')}"`);
     if (safe.status === 405) headers.set('Allow', 'POST, OPTIONS');
     if ([429, 503].includes(safe.status)) headers.set('Retry-After', safe.status === 429 ? '60' : '10');
     return Response.json({ error: { code: safe.code, message: safe.message } }, { status: safe.status, headers });

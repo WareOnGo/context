@@ -1,7 +1,7 @@
 /** Employee and catalogue policy only. No mailbox, provider, database or model calls. */
 import type { PoolClient } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
-import { READ_SCOPES, OAUTH_READ_SCOPES, SCOPES, parseKeyRegistry, resolvePrincipal, rosterReadScopes, rosterScopes, type KeyRegistration } from '../src/lib/auth';
+import { READ_SCOPES, SCOPES, parseKeyRegistry, resolvePrincipal, rosterReadScopes, rosterScopes, type KeyRegistration } from '../src/lib/auth';
 import { MCP_READ_CONTRACTS, readToolMetadata } from '../src/lib/mcp-read-contract';
 import { oauthScopes } from '../src/lib/mcp-oauth-protocol';
 import { TOOL_DEFAULT_PLATFORMS, TOOL_PROMPTS, toolPlatforms } from '../src/lib/prompt-definitions';
@@ -18,7 +18,7 @@ describe('explicit own-mailbox draft capability', () => {
     expect(READ_SCOPES).not.toContain('mail:drafts');
     expect(rosterReadScopes(employee)).toEqual(['knowledge:read']);
     expect(rosterScopes(employee)).toContain('mail:drafts');
-    expect(oauthScopes(undefined)).toEqual([...OAUTH_READ_SCOPES]);
+    expect(oauthScopes(undefined)).toEqual([...READ_SCOPES]);
     expect(oauthScopes('mail:drafts')).toEqual(['mail:drafts']);
     expect((await resolvePrincipal(client([employee]), key)).scopes).toEqual(['mail:drafts']);
     expect((await resolvePrincipal(client([employee]), { ...key, scopes: ['knowledge:read'] })).scopes)

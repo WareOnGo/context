@@ -57,13 +57,14 @@ async function rpc(platform: ToolPlatform, method: string, params: Record<string
 const names = (result: { tools: { name: string }[] }) => result.tools.map(tool => tool.name);
 
 describe('platform-specific MCP tool availability', () => {
-  it('keeps existing read tools on both harnesses by default within granted scopes', async () => {
+  it('keeps shared reads on both platforms and call insights only on Claude', async () => {
     expect(key.scopes).not.toContain('gis:write');
     const expected = Object.entries(MCP_READ_CONTRACTS)
       .filter(([name, contract]) => !name.startsWith('cms_') && contract.requiredScopes.every(scope => key.scopes.includes(scope)))
       .map(([name]) => name);
     for (const platform of ['claude', 'whatsapp'] as const) {
-      expect(names((await rpc(platform, 'tools/list')).result).sort()).toEqual([...expected].sort());
+      const allowed = expected.filter(name => platform === 'claude' || !name.startsWith('call_insights_'));
+      expect(names((await rpc(platform, 'tools/list')).result).sort()).toEqual(allowed.sort());
     }
   });
 

@@ -71,7 +71,7 @@ function entry([title, text]: readonly [string, string], discovery: boolean) {
       (discovery
         ? ''
         : ' Defaults to summary. Use group_by for comparisons or mode=rows for examples and exact UID lookups. Dates are inclusive IST.'),
-    read: { requiredScopes: ['calls.insights:read'], sourceFamily: 'calls' },
+    read: { requiredScopes: ['calls.performance:read'], sourceFamily: 'calls' },
   } as const;
 }
 export const insightCatalog = Object.fromEntries(

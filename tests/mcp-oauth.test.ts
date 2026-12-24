@@ -400,7 +400,7 @@ describe('MCP OAuth token lifecycle and employee isolation', () => {
     const db=database();
     db.roster.analystAccess=true;
     vi.stubEnv('CONTEXT_API_KEYS_JSON', JSON.stringify([{...key,scopes:['calls.insights:read']}]));
-    const auth=await authorized(db);
+    const auth=await authorized(db,'calls.insights:read','calls.insights:read');
     const issued=await (await exchange(db,auth)).json();
     expect(issued.scope).toBe('calls.insights:read');
     const req=accessRequest(issued.access_token);
@@ -411,7 +411,7 @@ describe('MCP OAuth token lifecycle and employee isolation', () => {
 
   it('advertises supported reads and explicit actions while defaulting to reads', () => {
     const scopes = [...key.scopes, 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read', 'calls.insights:read', 'gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:write'];
-    expect(oauthScopes(undefined)).toEqual([...key.scopes, 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read', 'calls.insights:read']);
+    expect(oauthScopes(undefined)).toEqual([...key.scopes, 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read']);
     expect(oauthScopes(null)).not.toContain('gis:write');
     expect(oauthScopes(null)).not.toContain('mail:drafts');
     expect(oauthScopes(null)).not.toContain('crm.rfq:write');

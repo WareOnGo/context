@@ -45,7 +45,6 @@ const QUERY_GUIDANCE = `Warehouse and CRM dates use Asia/Kolkata and the server 
 type ApiDependencies = {
   callPerformance: typeof readCallPerformance;
   insights: typeof readInsights;
-  claudeInsights?: boolean;
   cmsCall: typeof callCms;
   transaction: <T>(work: (client: PoolClient) => Promise<T>) => Promise<T>;
   authenticate: (request: Request) => KeyRegistration | Promise<KeyRegistration>;
@@ -136,7 +135,7 @@ async function dispatch(client: PoolClient, principal: Principal, path: string[]
       call_performance_discovery: { permitted: principal.scopes.includes(CALL_PERFORMANCE_SCOPE),
         status: principal.scopes.includes(CALL_PERFORMANCE_SCOPE) ? 'not_checked' : 'not_permitted',
         capabilities_path: principal.scopes.includes(CALL_PERFORMANCE_SCOPE) ? '/api/v1/calls/capabilities' : null },
-      ...(principal.scopes.includes(CALL_PERFORMANCE_SCOPE) ? { call_performance_guidance: CALL_PERFORMANCE_GUIDANCE } : {}),
+      ...(principal.scopes.includes(CALL_PERFORMANCE_SCOPE) ? { call_performance_guidance: CALL_PERFORMANCE_GUIDANCE, call_insights_capabilities_path: '/api/v1/calls/insights/capabilities' } : {}),
       review_pipeline_discovery: { permitted: principal.scopes.includes(REVIEW_SCOPE),
         status: principal.scopes.includes(REVIEW_SCOPE) ? 'not_checked' : 'not_permitted',
         summary_path: principal.scopes.includes(REVIEW_SCOPE) ? '/api/v1/reviews/summary' : null },
@@ -274,11 +273,10 @@ export async function handleApiRequest(request: Request, path: string[], depende
     if (path.join('/') === 'openapi.json') return Response.json(getOpenApiDocument(), { headers });
     const key = await deps.authenticate(request);
     const insights = path[0] === 'calls' && path[1] === 'insights';
-    if (insights || key.scopes.includes(INSIGHTS_SCOPE)) {
-      // Only the internal Claude MCP adapter can set this flag. Never accept it in HTTP headers or query parameters.
-      if (!insights || !deps.claudeInsights || key.scopes.length !== 1 || key.scopes[0] !== INSIGHTS_SCOPE)
-        throw new HttpError(403, 'FORBIDDEN', 'Use the dedicated Claude call analytics connection.');
-    }
+    const isolated = key.scopes.includes(INSIGHTS_SCOPE);
+    if (isolated && (!insights || key.scopes.length !== 1))
+      throw new HttpError(403, 'FORBIDDEN', 'This key is restricted to call insights.');
+    const callScope = isolated ? INSIGHTS_SCOPE : CALL_PERFORMANCE_SCOPE;
     keyId = key.id;
     rateLimit(key.id);
     if (path[0] === 'cms') {
@@ -370,7 +368,7 @@ export async function handleApiRequest(request: Request, path: string[], depende
         await deps.revalidateKey?.(client, key);
         const principal = await resolvePrincipal(client, key);
         employeeId = principal.employeeId;
-        requireScope(principal, insights ? INSIGHTS_SCOPE : CALL_PERFORMANCE_SCOPE);
+        requireScope(principal, callScope);
         return principal;
       });
       // CallOnGo is a separate database. Release the WAG connection first.
@@ -475,7 +473,7 @@ export async function handleApiRequest(request: Request, path: string[], depende
         return { value: analyticsValue, markdown: undefined };
       }
       if (path[0] === 'calls') {
-        requireScope(principal, insights ? INSIGHTS_SCOPE : CALL_PERFORMANCE_SCOPE);
+        requireScope(principal, callScope);
         return { value: callPerformanceValue, markdown: undefined };
       }
       // Recheck identity, grant expiry and revocation before releasing coordinates.

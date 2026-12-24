@@ -56,6 +56,7 @@ describe('caller performance MCP and OpenAPI contract', () => {
     const client = await clientFor(true, read, platform);
     try {
       const { tools } = await client.listTools();
+      expect(tools.filter(t=>t.name.startsWith('call_insights_'))).toHaveLength(platform==='claude'?14:0);
       for (const name of names) {
         const tool = tools.find(t => t.name === name)!;
         expect(tool.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });

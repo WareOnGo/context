@@ -1,3 +1,5 @@
+import { insightReports, insightCatalog } from './tools/call-insights';
+import { insightInput, insightOutput } from './call-insights-query';
 import { GOOGLE_ADS_ACCOUNT_SECTIONS } from './google-ads-catalog';
 import { REVIEW_GUIDANCE, reviewSummaryInput, reviewSearchInput, reviewDetailInput,
   reviewSummaryOutput, reviewSearchOutput, reviewDetailOutput } from './review-pipeline-query';
@@ -461,6 +463,19 @@ function callReportOperation(operationId: string, input: z.ZodObject, result: z.
     })), responses: jsonResponses('Current assignment evidence and source coverage.', false, z.toJSONSchema(result)) };
 }
 
+function insightPaths() {
+  return Object.fromEntries(insightReports.map(report => {
+    const id = ('call_insights_' + report) as keyof typeof insightCatalog;
+    const input = z.toJSONSchema(insightInput(report));
+    return ['/calls/insights/' + report, { get: {
+      tags: ['Call performance'], operationId: id, summary: insightCatalog[id].title,
+      description: 'Requires current Admin or Analyst access and calls.performance:read or an insights-only key. ' + insightCatalog[id].description,
+      parameters: Object.entries(input.properties ?? {}).map(([name, schema]) => ({ name, in: 'query', required: false, schema })),
+      responses: jsonResponses('Pseudonymous call analytics with source coverage.', false, z.toJSONSchema(insightOutput(report))),
+    } }];
+  }));
+}
+
 function reviewOperation(operationId: string, input: z.ZodObject, result: z.ZodType, detail = false) {
   const schema = z.toJSONSchema(input);
   return { tags: ['Review pipeline'], operationId,
@@ -495,6 +510,7 @@ export function getOpenApiDocument() {
       '/reviews/summary': { get: reviewOperation('review_pipeline_summary', reviewSummaryInput, reviewSummaryOutput) },
       '/reviews': { get: reviewOperation('search_warehouse_reviews', reviewSearchInput, reviewSearchOutput) },
       '/reviews/warehouses/{warehouse_id}': { get: reviewOperation('read_warehouse_review', reviewDetailInput, reviewDetailOutput, true) },
+      ...insightPaths(),
       '/calls/capabilities': { get: callReportOperation('call_performance_capabilities', callCapabilitiesInput, callCapabilitiesOutput) },
       '/calls/summary': { get: callReportOperation('call_performance_summary', callSummaryInput, callSummaryOutput) },
       '/calls/assignments': { get: callReportOperation('search_call_assignments', callSearchInput, callSearchOutput) },

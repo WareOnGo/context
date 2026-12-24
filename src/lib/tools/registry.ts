@@ -1,6 +1,6 @@
 /** Bind the shared catalogue to ordinary MCP tools. Loading hints never grant access. */
 import type { McpServer } from '@modelcontextprotocol/server';
-import type { KeyRegistration } from '../auth';
+import { INSIGHTS_SCOPE, type KeyRegistration } from '../auth';
 import { HttpError } from '../errors';
 import {
   promptText,
@@ -25,7 +25,15 @@ export const CAPABILITIES = {
   gis: 'Create requested map points and reverse eligible unchanged creations.',
 } satisfies Record<(typeof TOOL_CATALOG)[ToolName]['capability'], string>;
 
-export function toolMetadata(name: ToolName) {
+function readContract(name: ToolName, key?: KeyRegistration) {
+  const tool = TOOL_CATALOG[name];
+  if (!('read' in tool)) return;
+  if (name.startsWith('call_insights_') && key?.scopes.length === 1 && key.scopes[0] === INSIGHTS_SCOPE)
+    return { ...tool.read, requiredScopes: [INSIGHTS_SCOPE] };
+  return tool.read;
+}
+
+export function toolMetadata(name: ToolName, key?: KeyRegistration) {
   const tool = TOOL_CATALOG[name];
   return structuredClone({
     [TOOL_DISCOVERY_KEY]: {
@@ -34,7 +42,7 @@ export function toolMetadata(name: ToolName) {
       loading: tool.loading,
     },
     ...('read' in tool
-      ? { 'wareongo/context-read-v1': tool.read }
+      ? { 'wareongo/context-read-v1': readContract(name, key) }
       : { 'wareongo/context-write-v1': tool.write }),
   });
 }
@@ -53,7 +61,7 @@ export function toolRegistrar(
       throw new Error('INVALID_TOOL_REGISTRATION');
     const toolName = name as ToolName;
     const tool = TOOL_CATALOG[toolName];
-    const contract = 'read' in tool ? tool.read : tool.write;
+    const contract = 'read' in tool ? readContract(toolName, key)! : tool.write;
     if (
       !contract.requiredScopes.every((scope) => key.scopes.includes(scope)) ||
       !toolPlatforms(toolName, prompts).includes(platform)
@@ -74,7 +82,7 @@ export function toolRegistrar(
           ? tool.description
           : promptText(`tool.${toolName}`, prompts),
         annotations: { ...config.annotations, readOnlyHint: 'read' in tool },
-        _meta: { ...config._meta, ...toolMetadata(toolName) },
+        _meta: { ...config._meta, ...toolMetadata(toolName, key) },
       },
       callback,
     );

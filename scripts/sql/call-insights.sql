@@ -53,6 +53,10 @@ INSERT INTO call_insights.labels VALUES
  ('city','calcutta','Kolkata'),('city','bombay','Mumbai'),('city','mysore','Mysuru'),
  ('city','cochin','Kochi'),('city','mangalore','Mangaluru'),('city','madras','Chennai')
 ON CONFLICT DO NOTHING;
+-- Prevent the planner assuming thousands of key rows on a clean install.
+ALTER TABLE call_insights.secret ALTER COLUMN k SET STATISTICS 0;
+ANALYZE call_insights.secret;
+ANALYZE call_insights.labels;
 CREATE OR REPLACE FUNCTION call_insights.status(s text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
  SELECT CASE WHEN s IN ('completed','failed','busy','no-answer','canceled','cancelled','stopped','error',
    'balance-low','call-disconnected','initiated','ringing','in-progress','queued','scheduled','pending',
@@ -91,18 +95,23 @@ CREATE OR REPLACE VIEW call_insights.entity_links AS
  FROM call_insights.links l LEFT JOIN call_insights.matches m USING(phone_last10)
  GROUP BY entity_type,entity_id;
 
-CREATE OR REPLACE VIEW call_insights.listings WITH (security_barrier=true) AS
- SELECT call_insights.uid('record',r.id::text,s.k) listing_uid,coalesce(l.phone_uids,'{}') phone_uids,
-   r.ingested_at,city.label city,region.label region,wh.label property_type,ls.label listing_status,
+-- Keep contact filtering and listing output on the same reviewed fields.
+CREATE OR REPLACE VIEW call_insights.listing_facts AS
+ SELECT r.id,r.ingested_at,city.label city,region.label region,wh.label property_type,ls.label listing_status,
    CASE WHEN r.area_sqft BETWEEN 0 AND 100000000 THEN r.area_sqft END area_sqft,
-   r.contact_type IS NOT DISTINCT FROM 'probable broker' probable_broker,
-   coalesce(l.warehouse_matched,false) warehouse_matched,coalesce(l.warehouse_match_needs_review,false) warehouse_match_needs_review
- FROM public.raw_records r CROSS JOIN call_insights.secret s
- LEFT JOIN call_insights.entity_links l ON l.entity_type='record' AND l.entity_id=r.id
+   r.contact_type IS NOT DISTINCT FROM 'probable broker' probable_broker
+ FROM public.raw_records r
  LEFT JOIN call_insights.labels city ON city.dimension='city' AND city.spelling=lower(trim(r.city))
  LEFT JOIN call_insights.labels region ON region.dimension='region' AND region.spelling=lower(trim(r.state))
  LEFT JOIN call_insights.labels wh ON wh.dimension='property_type' AND wh.spelling=lower(trim(r.warehouse_type))
  LEFT JOIN call_insights.labels ls ON ls.dimension='listing_status' AND ls.spelling=lower(trim(r.listing_status));
+
+CREATE OR REPLACE VIEW call_insights.listings WITH (security_barrier=true) AS
+ SELECT call_insights.uid('record',r.id::text,s.k) listing_uid,coalesce(l.phone_uids,'{}') phone_uids,
+   r.ingested_at,r.city,r.region,r.property_type,r.listing_status,r.area_sqft,r.probable_broker,
+   coalesce(l.warehouse_matched,false) warehouse_matched,coalesce(l.warehouse_match_needs_review,false) warehouse_match_needs_review
+ FROM call_insights.listing_facts r CROSS JOIN call_insights.secret s
+ LEFT JOIN call_insights.entity_links l ON l.entity_type='record' AND l.entity_id=r.id;
 
 CREATE OR REPLACE VIEW call_insights.provider_batches AS
  SELECT bolna_batch_id,(array_agg(id))[1] id,(array_agg(agent_language))[1] lang
@@ -117,7 +126,7 @@ CREATE OR REPLACE VIEW call_insights.call_facts AS
    p.phone_uid,p.phone_last10,c.agent_id,c.processed_at,c.call_type,c.answered_by_vm,c.enriched,
    CASE WHEN c.inference_version BETWEEN 0 AND 999999 THEN c.inference_version END inference_version,
    c.confidence,c.built_up_area_sqft,c.carpet_area_sqft,c.expected_rent,c.possession,
-   nullif(trim(c.transcript),'') IS NOT NULL has_transcript,nullif(trim(c.recording_url),'') IS NOT NULL has_recording
+   coalesce(octet_length(c.transcript)>0,false) has_transcript,nullif(trim(c.recording_url),'') IS NOT NULL has_recording
  FROM public.bolna_call_logs c LEFT JOIN call_insights.phones p ON (c.phone_id IS NULL OR p.phone_id=c.phone_id) AND
    p.phone_last10=call_insights.india(CASE WHEN c.call_type='inbound' THEN c.from_number ELSE c.to_number END);
 
@@ -148,9 +157,14 @@ CREATE OR REPLACE VIEW call_insights.dial_facts AS
  WITH candidates AS (
    SELECT a.execution_id,a.provider_call_id,a.agent_id,a.batch_id,a.direction,a.status,a.initiated_at,
      a.duration_seconds,a.conversation_seconds,a.confirmed_conversation,a.provider_updated_at,a.last_observed_at,
-     coalesce(nullif(CASE WHEN a.direction='inbound' THEN a.raw#>>'{telephony_data,from_number}'
+     -- The saved execution supplies the full destination when its contact
+     -- agrees with the retained dial. Avoid decompressing the complete provider
+     -- payload for those rows. The same full-country validation applies below.
+     CASE WHEN c.phone_last10=a.phone_last10 AND c.call_type=a.direction
+       THEN CASE WHEN c.call_type='inbound' THEN c.from_number ELSE c.to_number END
+       ELSE coalesce(nullif(CASE WHEN a.direction='inbound' THEN a.raw#>>'{telephony_data,from_number}'
                   ELSE a.raw#>>'{telephony_data,to_number}' END,''),nullif(a.raw->>'user_number',''),
-        CASE WHEN c.call_type='inbound' THEN c.from_number ELSE c.to_number END) dest,a.phone_last10
+        CASE WHEN c.call_type='inbound' THEN c.from_number ELSE c.to_number END) END dest,a.phone_last10
    FROM public.bolna_ai_attempts a LEFT JOIN public.bolna_call_logs c ON c.id=a.execution_id
    WHERE a.status IS DISTINCT FROM 'balance-low' AND NOT (c.status IS NOT DISTINCT FROM 'balance-low'
      AND public.bolna_status_rank(a.status)<public.bolna_status_rank('call-disconnected'))
@@ -354,22 +368,35 @@ CREATE OR REPLACE VIEW call_insights.batches WITH (security_barrier=true) AS
 -- Aggregate each many-to-many relation independently before linking by contact.
 CREATE OR REPLACE VIEW call_insights.contacts WITH (security_barrier=true) AS
  WITH records AS (
-   SELECT rp.phone_id,count(*)::int listing_count,bool_or(r.contact_type IS NOT DISTINCT FROM 'probable broker') probable_broker
-   FROM public.raw_phones rp JOIN public.raw_records r ON r.id=rp.master_id GROUP BY 1
+   -- The filter projection is only referenced for listing predicates. Preserve
+   -- tuples so two different properties cannot jointly satisfy a filter.
+   SELECT rp.phone_id,count(*)::int listing_count,bool_or(r.probable_broker) probable_broker,
+     jsonb_agg(jsonb_build_object('city',r.city,'region',r.region,'property_type',r.property_type,
+       'listing_status',r.listing_status,'area_sqft',r.area_sqft)) listing_filters
+   FROM public.raw_phones rp JOIN call_insights.listing_facts r ON r.id=rp.master_id GROUP BY 1
+ ), executions AS MATERIALIZED (
+   SELECT id,phone_id,cost_cents,call_created_at,needs_review,ai_result,status FROM call_insights.call_facts
  ), calls AS (
    SELECT phone_id,count(*)::int executions,sum(cost_cents) cost_cents,count(cost_cents)::int priced_executions,
      max(call_created_at) last_ai_at,bool_or(needs_review) needs_review,
      (array_agg(ai_result ORDER BY (ai_result IN ('Available','Unavailable')) DESC NULLS LAST,call_created_at DESC NULLS LAST,id)
        FILTER(WHERE status IS DISTINCT FROM 'balance-low'))[1] ai_result
-   FROM call_insights.call_facts GROUP BY 1
+   FROM executions GROUP BY 1
  ), dials AS (
    SELECT phone_id,count(*)::int attempts,count(*) FILTER(WHERE confirmed_conversation)::int conversations
    FROM call_insights.dial_facts GROUP BY 1
  ), devices AS (
-   SELECT phone_uid,count(*)::int device_calls,max(occurred_at) last_device_at
-   FROM call_insights.device_calls GROUP BY 1
+   SELECT call_insights.india(c.client_number) phone_last10,count(*)::int device_calls,max(c.occurred_at) last_device_at
+   FROM public.callyzer_calls c JOIN call_insights.staff u ON u.email=c.caller_email GROUP BY 1
  ), targets AS (
-   SELECT phone_id,count(DISTINCT batch_id)::int ai_batches FROM call_insights.targets GROUP BY 1
+   SELECT call_insights.india(contact_number) phone_last10,count(DISTINCT batch_id)::int ai_batches
+   FROM public.call_batch_items GROUP BY 1
+ ), links AS (
+   -- The outer phone join already validates the listing links. Reuse the
+   -- validated execution destination instead of scanning every call twice.
+   SELECT 'record'::text entity_type,master_id entity_id,phone_id FROM public.raw_phones
+   UNION ALL
+   SELECT 'call',id,phone_id FROM executions WHERE phone_id IS NOT NULL
  ), work AS (
    SELECT l.phone_id,count(*)::int assignments,bool_or(a.state='open') has_open_assignment,
      coalesce(sum(m.n),0)::int manual_attempts,max(a.assigned_at) last_assigned_at,
@@ -378,7 +405,7 @@ CREATE OR REPLACE VIEW call_insights.contacts WITH (security_barrier=true) AS
      (array_agg(u.email ORDER BY a.state='open' DESC,a.assigned_at DESC,a.id DESC))[1] caller,
      (array_agg(a.outcome ORDER BY a.state='open' DESC,a.assigned_at DESC,a.id DESC))[1] outcome,
      min(a.next_due_at) FILTER(WHERE a.state='open') next_due_at
-   FROM call_insights.links l JOIN public.bolna_assignments a USING(entity_type,entity_id)
+   FROM links l JOIN public.bolna_assignments a USING(entity_type,entity_id)
    LEFT JOIN call_insights.staff u ON u.email=a.assignee
    LEFT JOIN (SELECT assignment_id,count(*) n FROM public.bolna_effective_manual_attempts GROUP BY 1) m ON m.assignment_id=a.id
    GROUP BY 1
@@ -391,13 +418,13 @@ CREATE OR REPLACE VIEW call_insights.contacts WITH (security_barrier=true) AS
    w.state,w.stage,w.caller,w.outcome,coalesce(w.manual_attempts,0) manual_attempts,w.next_due_at,
    (w.next_due_at<now()) IS TRUE overdue,coalesce(m.warehouse_count,0) warehouse_count,
    m.phone_last10 IS NOT NULL warehouse_matched,coalesce(m.warehouse_match_needs_review,false) warehouse_match_needs_review,
-   r.phone_id IS NOT NULL AND c.phone_id IS NULL AND d.phone_id IS NULL AND t.phone_id IS NULL AND w.phone_id IS NULL
-     AND m.phone_last10 IS NULL AND v.phone_uid IS NULL untouched,
-   coalesce(v.device_calls,0) device_calls,v.last_device_at
+   r.phone_id IS NOT NULL AND c.phone_id IS NULL AND d.phone_id IS NULL AND t.phone_last10 IS NULL AND w.phone_id IS NULL
+     AND m.phone_last10 IS NULL AND v.phone_last10 IS NULL untouched,
+   coalesce(v.device_calls,0) device_calls,v.last_device_at,r.listing_filters
  FROM call_insights.phones p LEFT JOIN records r ON r.phone_id=p.phone_id
- LEFT JOIN devices v ON v.phone_uid=p.phone_uid
+ LEFT JOIN devices v ON v.phone_last10=p.phone_last10
  LEFT JOIN calls c ON c.phone_id=p.phone_id LEFT JOIN dials d ON d.phone_id=p.phone_id
- LEFT JOIN targets t ON t.phone_id=p.phone_id LEFT JOIN work w ON w.phone_id=p.phone_id
+ LEFT JOIN targets t ON t.phone_last10=p.phone_last10 LEFT JOIN work w ON w.phone_id=p.phone_id
  LEFT JOIN call_insights.matches m ON m.phone_last10=p.phone_last10;
 
 -- The dashboard funnel uses caller + smallest normalized contact, falling

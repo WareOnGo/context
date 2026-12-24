@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { PoolClient } from 'pg';
 import { handleMcpRequest } from '../src/lib/mcp';
+import { getOpenApiDocument } from '../src/lib/openapi';
 import { handleApiRequest } from '../src/lib/api';
 import { INSIGHTS_SCOPE, READ_SCOPES, parseKeyRegistry, type KeyRegistration } from '../src/lib/auth';
 import { callDatabaseOptions } from '../src/lib/call-performance-db';
@@ -21,8 +22,21 @@ const dedicated: KeyRegistration = {
 };
 beforeEach(() => vi.stubEnv('CONTEXT_CONSOLE_ORIGIN', origin));
 afterEach(() => vi.unstubAllEnvs());
-describe('isolated call insights', () => {
-  it('keeps ordinary credentials and Ramesh isolated and refuses mixed registrations', () => {
+describe('read-only call insights', () => {
+  it('publishes all read-only analytics operations for API clients', () => {
+    const paths = getOpenApiDocument().paths as Record<string, unknown>;
+    for (const report of insightReports) {
+      const endpoint = paths['/calls/insights/' + report] as {
+        get: { operationId: string; description: string; parameters: { name: string }[] };
+      };
+      expect(Object.keys(endpoint)).toEqual(['get']);
+      expect(endpoint.get.operationId).toBe('call_insights_' + report);
+      expect(endpoint.get.description).toContain('calls.performance:read');
+      if (report !== 'capabilities')
+        expect(endpoint.get.parameters.map((parameter) => parameter.name)).toContain('mode');
+    }
+  });
+  it('keeps the insights-only scope out of ordinary credentials and rejects mixed registrations', () => {
     expect(READ_SCOPES).not.toContain(INSIGHTS_SCOPE);
     expect(RAMESH_SCOPES).not.toContain(INSIGHTS_SCOPE);
     expect(parseKeyRegistry(JSON.stringify([dedicated]))[0].scopes).toEqual([INSIGHTS_SCOPE]);
@@ -95,7 +109,7 @@ describe('isolated call insights', () => {
   ])('rejects %s before querying', (query) => {
     expect(() => validateInsights(['calls', 'insights', 'contacts'], new URLSearchParams(query))).toThrow();
   });
-  it('checks the current roster before and after reading and forbids direct REST and unrelated paths', async () => {
+  it('checks the current roster before and after reading and denies unrelated paths', async () => {
     let analyst = false;
     const query = vi.fn(async () => ({
       rows: [{ id: 12, email: dedicated.employeeEmail, is_active: true, analystAccess: analyst }],
@@ -106,25 +120,30 @@ describe('isolated call insights', () => {
       return { private: 'must not deliver' };
     });
     const audit = vi.fn();
-    const read = (path: string, claudeInsights = true, key = dedicated) =>
+    const read = (path: string, key = dedicated) =>
       handleApiRequest(new Request(origin + '/api/v1/' + path), path.split('/'), {
         transaction,
         authenticate: () => key,
-        claudeInsights,
         insights: insights as never,
         audit,
       });
     const path = 'calls/insights/contacts';
-    expect((await read(path, false)).status).toBe(403);
+    expect((await read(path, { ...dedicated, scopes: ['knowledge:read'] })).status).toBe(403);
     expect((await read('calls/assignments')).status).toBe(403);
-    expect((await read(path, true, { ...dedicated, scopes: [INSIGHTS_SCOPE, 'warehouses:read'] })).status).toBe(403);
+    expect((await read(path, { ...dedicated, scopes: [INSIGHTS_SCOPE, 'warehouses:read'] })).status).toBe(403);
     expect((await read(path)).status).toBe(403);
     expect(insights).not.toHaveBeenCalled();
     analyst = true;
     const result = await read(path);
     expect(result.status).toBe(403);
     expect(await result.text()).not.toContain('must not deliver');
-    expect(insights).toHaveBeenCalledOnce();
+    const normal = { ...dedicated, id: randomUUID(), scopes: [...READ_SCOPES] };
+    expect((await read(path, normal)).status).toBe(403);
+    analyst = true;
+    const denied = await read(path, normal);
+    expect(denied.status).toBe(403);
+    expect(await denied.text()).not.toContain('must not deliver');
+    expect(insights).toHaveBeenCalledTimes(2);
     expect(audit).toHaveBeenLastCalledWith(expect.objectContaining({ operation: path, status: 403 }));
   });
 });

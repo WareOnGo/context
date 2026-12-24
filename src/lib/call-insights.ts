@@ -67,7 +67,9 @@ async function queryReport(client: PoolClient, report: Dataset, request: Insight
       if (input[field]) listing.push(`lower(l.${field})=lower(${bind(input[field])})`);
     if (listing.length)
       where.push(
-        `r.phone_uid IN (SELECT unnest(l.phone_uids) FROM call_insights.listings l WHERE ${listing.join(' AND ')})`,
+        `EXISTS (SELECT 1 FROM jsonb_to_recordset(r.listing_filters)
+          AS l(city text,region text,property_type text,listing_status text,area_sqft numeric)
+          WHERE ${listing.join(' AND ')})`,
       );
   }
   const context = {
@@ -126,8 +128,17 @@ async function queryReport(client: PoolClient, report: Dataset, request: Insight
   const sets = group ? 'GROUP BY GROUPING SETS ((),(dimension))' : '';
   const grouping = group ? 'GROUPING(dimension)' : '1';
   const key = group ? 'dimension' : 'NULL::text AS dimension';
+  // Materialized multi-number sets must not generate identifiers or evaluate
+  // optional attributes that the selected metrics never consume.
+  const measures = d.columns.filter(
+    (k) =>
+      d.booleans.includes(k) ||
+      (d.numbers.includes(k) && k !== 'inference_version') ||
+      ['phone_uid', 'phone_uids', 'state', 'outcome', 'ai_result'].includes(k) ||
+      (k === 'assignment_uid' && d.labels.includes('allocation')),
+  );
   const statement = `WITH selected AS ${many ? 'MATERIALIZED' : ''} (
-    SELECT ${dimension} AS dimension, ${d.columns.map((k) => 'r.' + k).join(',')} ${from()}
+    SELECT ${dimension} AS dimension, ${measures.map((k) => 'r.' + k).join(',')} ${from()}
   ), totals AS (
     SELECT ${grouping} AS overall, ${key}, ${metrics} FROM selected ${sets}
   ) ${

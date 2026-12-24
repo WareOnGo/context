@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -7,14 +7,14 @@ import { handleApiRequest } from '../src/lib/api';
 import { handleMcpRequest } from '../src/lib/mcp';
 import { readInsights } from '../src/lib/call-insights';
 import { withInsightRead } from '../src/lib/call-performance-db';
-import { INSIGHTS_SCOPE, type KeyRegistration } from '../src/lib/auth';
+import { READ_SCOPES, type KeyRegistration } from '../src/lib/auth';
 import { insightReports } from '../src/lib/tools/call-insights';
 import { reports, reviewedLabels } from '../src/lib/call-insights-query';
 
 const connection = process.env.CONTEXT_INSIGHTS_TEST_DATABASE_URL;
 const load = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const privateData =
-  /810000000|1800000001|820000000|7654321|Hidden Owner|Private Road|private-batch|private-dial|private-account|hidden\.example|Godamwale|Warehouse Now|[abcd]0000000-0000-4000-8000-00000000000|phone_last10|phone_id|warehouse_id|owner_name|source_record_id|"(address|source|metadata|name|notes|remarks|recording_url|transcript|raw|context_details)"/i;
+  /810000000|1800000001|820000000|7654321|Hidden Owner|Private Road|private-batch|private-dial|private-account|hidden\.example|Godamwale|Warehouse Now|[abcd]0000000-0000-4000-8000-00000000000|listing_filters|phone_last10|phone_id|warehouse_id|owner_name|source_record_id|"(address|source|metadata|name|notes|remarks|recording_url|transcript|raw|context_details)"/i;
 const oldUrl = 'https://context.example.test';
 describe.skipIf(!connection)(
   'Claude reports via MCP, real dashboard migrations and restricted PostgreSQL reader',
@@ -26,7 +26,7 @@ describe.skipIf(!connection)(
       employeeId: 1,
       hash: 'a'.repeat(64),
       expiresAt: '2099-01-01T00:00:00Z',
-      scopes: [INSIGHTS_SCOPE],
+      scopes: [...READ_SCOPES],
     };
     beforeEach(() => {
       key.id = randomUUID();
@@ -42,7 +42,7 @@ describe.skipIf(!connection)(
       expect(JSON.stringify(result)).not.toMatch(privateData);
       expect(result.structuredContent).toMatchObject({
         status: 200,
-        source_path: '/mcp#call_insights_' + name,
+        source_path: '/api/v1/calls/insights/' + name,
         meta: { toolName: 'call_insights_' + name },
         data: { read_only: true, coverage: { callyzer_status: 'stale' } },
       });
@@ -94,6 +94,35 @@ describe.skipIf(!connection)(
       await owner?.end();
       vi.unstubAllEnvs();
     });
+    it('serves the same reports over the normal employee API and Claude', async () => {
+      const { tools } = await client.listTools();
+      const insights = tools.filter((tool) => tool.name.startsWith('call_insights_'));
+      expect(insights).toHaveLength(insightReports.length);
+      expect(tools.some((tool) => tool.name === 'call_performance_summary')).toBe(true);
+      for (const tool of insights)
+        expect(tool._meta?.['wareongo/context-read-v1']).toMatchObject({ requiredScopes: ['calls.performance:read'] });
+      const token = 'wog_ctx_' + randomBytes(32).toString('base64url');
+      const hash = createHash('sha256').update(token).digest('hex');
+      vi.stubEnv('CONTEXT_API_KEYS_JSON', JSON.stringify([{ ...key, hash }]));
+      for (const name of insightReports) {
+        const path = 'calls/insights/' + name;
+        const url = oldUrl + '/api/v1/' + path;
+        const response = await handleApiRequest(
+          new Request(url, { headers: { authorization: 'Bearer ' + token } }),
+          path.split('/'),
+          {
+            transaction: (work) => work(roster),
+            audit: vi.fn(),
+            insights: (input) => readInsights(input, (work) => withInsightRead(work, reader)),
+          },
+        );
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body.data.read_only).toBe(true);
+        expect(JSON.stringify(body)).not.toMatch(privateData);
+        if (name !== 'capabilities') expect(body.data.totals.rows).toBeGreaterThan(0);
+      }
+    }, 15000);
     it('limits database privileges even without the MCP boundary', async () => {
       for (const relation of [
         'public.raw_phone_numbers',
@@ -102,6 +131,7 @@ describe.skipIf(!connection)(
         'call_insights.links',
         'call_insights.phones',
         'call_insights.labels',
+        'call_insights.listing_facts',
         'call_performance.assignments',
       ])
         await expect(reader.query('select * from ' + relation + ' limit 0')).rejects.toMatchObject({ code: '42501' });
@@ -141,6 +171,17 @@ describe.skipIf(!connection)(
       expect((await read('listings', { phone_uid: uid })).totals).toMatchObject({ rows: 2, distinct_phones: 2 });
       expect((await read('listings', { missing: 'city' })).totals.rows).toBe(1);
       expect((await read('contacts', { city: 'Bengaluru', min_area_sqft: 15000 })).totals.rows).toBe(0);
+      expect(
+        (
+          await read('contacts', {
+            city: 'Bangalore',
+            region: 'Karnataka',
+            property_type: 'Warehouse',
+            min_area_sqft: 10000,
+            max_area_sqft: 10000,
+          })
+        ).totals.rows,
+      ).toBe(2);
       expect((await read('contacts', { untouched: true })).totals.rows).toBe(1);
       expect((await read('contacts', { warehouse_matched: true })).totals.rows).toBe(1);
     });

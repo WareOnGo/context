@@ -9,13 +9,14 @@ export const READ_SCOPE_OPTIONS = [
   ...SCOPE_OPTIONS,
   { value: 'analytics:read', label: 'Website and Ads analytics' },
   { value: 'cms:read', label: 'Website CMS pages and schemas' },
-  { value: 'calls.performance:read', label: 'Caller assignment performance' },
+  { value: 'calls.performance:read', label: 'Caller performance and call analytics' },
   { value: 'reviews:read', label: 'Warehouse review pipeline reports' },
 ] as const;
 
 /** Explicit OAuth consent vocabulary; console key issuance still defaults to reads only. */
 export const AGENT_SCOPE_OPTIONS = [
   ...READ_SCOPE_OPTIONS,
+  { value: 'calls.insights:read', label: 'Private call analytics' },
   { value: 'gis:write', label: 'Create and undo own GIS points' },
   { value: 'mail:drafts', label: 'Create and read own email drafts' },
   { value: 'crm.rfq:write', label: 'Create, edit and undo own agent RFQs' },

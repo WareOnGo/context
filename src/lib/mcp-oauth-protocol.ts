@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { OAUTH_READ_SCOPES, SCOPES, type Scope } from './auth';
+import { READ_SCOPES, SCOPES, type Scope } from './auth';
 import { consoleOrigin, consoleSecret } from './console-auth';
 import { HttpError } from './errors';
 
@@ -25,7 +25,7 @@ export class OAuthError extends Error {
 export function oauthFail(error = 'invalid_request', description = 'The authorization request is invalid.', status = 400): never {
   throw new OAuthError(error, description, status);
 }
-export function oauthScopes(value: unknown, fallback: readonly Scope[] = OAUTH_READ_SCOPES): Scope[] {
+export function oauthScopes(value: unknown, fallback: readonly Scope[] = READ_SCOPES): Scope[] {
   if (value === undefined || value === null) return [...fallback];
   if (typeof value !== 'string' || value.length > SCOPES.join(' ').length) oauthFail('invalid_scope', 'Only supported scopes are available.');
   const scopes = value.split(' ');

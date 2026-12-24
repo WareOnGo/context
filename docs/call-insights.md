@@ -1,10 +1,21 @@
-# Private CallOnGo reports for Claude
+# CallOnGo reports for Claude and the REST API
 
-## Who can use this connection
+## Access
 
-An active WAG Analyst or Admin needs a dedicated employee key whose only permission is `calls.insights:read`. Each authenticated read checks the roster and grant before the CallOnGo transaction and again before returning data. Ordinary console keys, earlier grants and the WhatsApp connector keep their existing access. The public REST router does not serve these reports. Claude uses the existing `/mcp` endpoint with the registered Claude callback.
+Active WAG Admins and Analysts use their normal employee key and existing `calls.performance:read` permission. Claude lists the reports alongside the other read-only tools on `/mcp`. Employees with a current call-read grant can refresh tool discovery. Only connections that predate call access need to reauthorize with a current key. The server checks the grant and roster before the CallOnGo transaction and again before returning data. The new tools are unavailable on WhatsApp.
 
-This connection provides pseudonymous operational data. Use it in a Claude conversation where no other connector, attachment or prior context provides identifying information. Other credentials can independently reveal names. UIDs support longitudinal analysis and do not guarantee anonymity.
+These reports are pseudonymous. Other tools available in a regular session may independently reveal identities. Keep unrelated identifying information out of the analysis. An optional `calls.insights:read` key restricts a connection to the 14 analytics tools for workflows requiring isolation. It must have that single permission. OAuth clients using this option must register and request the scope explicitly with the Claude callback.
+
+## REST API
+
+Each `call_insights_REPORT` maps to `GET /api/v1/calls/insights/REPORT`. Use the normal bearer key. Pass the same filters as query parameters. The API returns `data` and `meta`. The OpenAPI document at `/api/v1/openapi.json` lists each operation. Keep secrets in the environment and out of URLs.
+
+```sh
+curl -fsS -H "Authorization: Bearer ${CONTEXT_API_KEY}" \
+  'https://context-wareongo.vercel.app/api/v1/calls/insights/capabilities'
+curl -fsS -H "Authorization: Bearer ${CONTEXT_API_KEY}" \
+  'https://context-wareongo.vercel.app/api/v1/calls/insights/assignments?group_by=stage&state=open'
+```
 
 ## Choosing a report
 
@@ -69,7 +80,7 @@ The focused runner creates a disposable loopback PostgreSQL 17 container, checks
 
 ## Before deployment
 
-Run the two database changes from the release checkout. If merging to main triggers a deploy, complete the OAuth step before merging. New Claude registrations request `calls.insights:read` by default. The previous OAuth constraint rejects those registrations even when the employee plans to use an ordinary key.
+Run the database changes from the release checkout. Install the reader and production settings before deploying the application. The OAuth migration supports optional restricted registrations. Ordinary OAuth and console scopes keep their existing defaults.
 
 ### 1. Context Engine OAuth database
 
@@ -94,10 +105,10 @@ The transaction installs the private `call_insights` schema, reporting views and
 ## Activation
 
 1. Provision the `call_insights_reader` login using the secret manager. Configure `CONTEXT_CALL_INSIGHTS_DATABASE_URL` with the transaction pooler on port 6543 and the existing verified `CONTEXT_CALLS_SSL_CA`. There is no fallback to a general database URL.
-2. For each approved Analyst or Admin, run `npm run keys:create -- --email EMPLOYEE_EMAIL --employee-id ROSTER_ID --label UNIQUE_LABEL --scopes calls.insights:read` in a secured operator checkout. This command reads and updates `.env.local`. Start with the deployed registry. Stage the new hashed entry in `CONTEXT_API_KEYS_JSON` for the **new build only**. Older versions reject a registry containing an unknown scope. Preserve all unrelated entries. Deliver the generated credential privately. Plaintext lives in the ignored owner-only key file.
-3. Deploy Context Engine. Verify an existing ordinary connection still works. Register a separate Claude connection for the HTTPS `/mcp` URL and use the dedicated key on consent. Existing registrations keep their previous scopes.
-4. Confirm discovery shows only the 14 private tools. Run a grouped execution report by provider batch and a filtered contact page. Check timing, coverage and audit operations under `calls/insights/`. Verify that ordinary connections and WhatsApp cannot discover these tools. Test revocation with a pilot grant.
+2. Deploy Context Engine. No new credentials or changes to the employee key registry are needed for the regular workflow.
+3. Verify that an authorized employee can discover the 14 reports in Claude and read the same reports through the API. Check a grouped execution report, a filtered contact page, coverage warnings and audit operations under `calls/insights/`. An employee without call access should receive 403. A missing key should return 401.
+4. For an optional analytics-only integration, use the existing operator key issuance flow with `--scopes calls.insights:read` and an immutable employee ID. Never replace unrelated registrations. Only an updated application can parse that optional scope.
 
 ## Rollback
 
-Revoke dedicated grants and remove their registry entries. Disable the reader login and close reader sessions if database access must stop. Keep the reporting schema, its private UID key and the expanded OAuth constraints in place. If reverting the application, restore the previous compatible key registry with it. Clients registered with the new scope may need fresh registration when reconnecting to an older build.
+Roll back the Context Engine build to remove the new tools and routes. Disable the reader login and close reader sessions if database access must stop. Preserve the reporting schema, its private UID key and the expanded OAuth constraints. If optional isolated registrations were enabled, revoke those grants and restore the prior compatible registry before reverting the build.
