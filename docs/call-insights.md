@@ -67,11 +67,37 @@ npm run build
 
 The focused runner creates a disposable loopback PostgreSQL 17 container, checks OAuth storage twice, runs the older call performance integration tests in a separate database, applies the dashboard migrations, then tests private reports with synthetic records and a real restricted reader. The optional `--scale` flag adds synthetic records for 41,656 numbers, 58,821 listings, 23,210 executions and 8,734 assignments. It checks every grouped report and two filtered contact pages under the normal reader timeout. It stops only its own container. The ordinary test suite skips external and database suites without their explicit test settings.
 
+## Before deployment
+
+Run the two database changes from the release checkout. If merging to main triggers a deploy, complete the OAuth step before merging. New Claude registrations request `calls.insights:read` by default. The previous OAuth constraint rejects those registrations even when the employee plans to use an ordinary key.
+
+### 1. Context Engine OAuth database
+
+Use the existing migration owner's private environment file with `DATABASE_URL` and the verified `PG_SSL_CA`. Check that the target contains the existing `context_mcp_private.oauth_clients` and `oauth_grants` tables. The command can also initialize an empty database. Running without `--apply` only prints a plan.
+
+```sh
+npm run mcp:migrate -- --env-file /PRIVATE/operator.env --apply
+```
+
+Expect `applied: true`, `verified: true` and four verified tables. The migration updates the scope checks on clients and grants. It preserves registered clients, issued grants and tokens. An issued insights grant must have that single scope. The migration briefly locks OAuth tables. On a lock timeout, wait for active transactions to finish and retry before deploying. No console, prompt or employee key migration is required for this upgrade.
+
+### 2. CallOnGo reporting database
+
+Use the CallOnGo owner connection with verified TLS. Check PostgreSQL 14 or later, dashboard migration 023, pgcrypto and the existing `call_performance.coverage` view. Run the following with the CallOnGo owner connection selected in the PostgreSQL client environment.
+
+```sh
+psql --no-psqlrc --set ON_ERROR_STOP=1 --file scripts/sql/call-insights.sql
+```
+
+The transaction installs the private `call_insights` schema, reporting views and initially non-login `call_insights_reader` role. It checks reader privileges and preserves the UID key on repeat installation. Dashboard records, existing performance grants and ingestion stay unchanged. No dashboard deployment or data backfill is required.
+
 ## Activation
 
-1. On the CallOnGo database, verify PostgreSQL 14 or later, migration 023, pgcrypto and the existing `scripts/sql/call-performance.sql` coverage view. Apply `scripts/sql/call-insights.sql` as the schema owner. The install verifies effective table privileges and creates an initially non-login reader. It leaves dashboard tables, ingestion and the old performance grant unchanged.
-2. Provision the `call_insights_reader` login using the secret manager. Configure `CONTEXT_CALL_INSIGHTS_DATABASE_URL` with the transaction pooler on port 6543 and the existing verified `CONTEXT_CALLS_SSL_CA`. Keep credentials out of chat. There is no fallback to a general database URL.
-3. Apply `npm run mcp:migrate -- --apply` against the Context Engine OAuth database using the migration owner's configuration. This updates the permitted scope constraints. Existing grants stay unchanged.
-4. For each approved Analyst or Admin, use `npm run keys:create -- --email EMPLOYEE_EMAIL --employee-id ROSTER_ID --label UNIQUE_LABEL --scopes calls.insights:read` in a secured operator environment with the current registry. Merge the new hashed registration into the managed `CONTEXT_API_KEYS_JSON` without replacing unrelated registrations. Deliver the generated employee credential privately. Plaintext lives in the ignored owner-only key file. The ordinary console rotation flow continues to issue standard keys only.
-5. Deploy Context Engine. Register a separate Claude connection for the existing HTTPS `/mcp` URL. Previously registered clients may need fresh registration to request the new scope. Use the isolated key on consent. Verify that discovery returns the 14 private tools only. Run a grouped execution report by provider batch and a filtered contact page. Check timing, null coverage, and audit operations under `calls/insights/`. Confirm revocation blocks access. Confirm a standard credential and WhatsApp cannot discover them. An old connection with broader scopes remains independent.
-6. To disable access, revoke the dedicated grants and remove their registry entries. Disable login and close the reader sessions if the database connection must also stop. Keep the private key for UID continuity.
+1. Provision the `call_insights_reader` login using the secret manager. Configure `CONTEXT_CALL_INSIGHTS_DATABASE_URL` with the transaction pooler on port 6543 and the existing verified `CONTEXT_CALLS_SSL_CA`. There is no fallback to a general database URL.
+2. For each approved Analyst or Admin, run `npm run keys:create -- --email EMPLOYEE_EMAIL --employee-id ROSTER_ID --label UNIQUE_LABEL --scopes calls.insights:read` in a secured operator checkout. This command reads and updates `.env.local`. Start with the deployed registry. Stage the new hashed entry in `CONTEXT_API_KEYS_JSON` for the **new build only**. Older versions reject a registry containing an unknown scope. Preserve all unrelated entries. Deliver the generated credential privately. Plaintext lives in the ignored owner-only key file.
+3. Deploy Context Engine. Verify an existing ordinary connection still works. Register a separate Claude connection for the HTTPS `/mcp` URL and use the dedicated key on consent. Existing registrations keep their previous scopes.
+4. Confirm discovery shows only the 14 private tools. Run a grouped execution report by provider batch and a filtered contact page. Check timing, coverage and audit operations under `calls/insights/`. Verify that ordinary connections and WhatsApp cannot discover these tools. Test revocation with a pilot grant.
+
+## Rollback
+
+Revoke dedicated grants and remove their registry entries. Disable the reader login and close reader sessions if database access must stop. Keep the reporting schema, its private UID key and the expanded OAuth constraints in place. If reverting the application, restore the previous compatible key registry with it. Clients registered with the new scope may need fresh registration when reconnecting to an older build.
