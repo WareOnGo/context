@@ -9,49 +9,23 @@ import {
   insightOutput,
   reports,
   type Dataset,
-  type Definition,
   type InsightRequest,
 } from './call-insights-query';
+import { summaryMetrics } from './call-insights-metrics';
 import { insightCatalog } from './tools/call-insights';
 
 const rules = [
   'Use summary for totals, group_by for top groups, mode=rows for examples or UID lookup. Groups may overlap on distinct numbers. Never sum distinct counts across groups.',
   'All timestamps include offsets. Calendar windows include both IST dates. Week starts Monday. Rows use descending time then ascending UID. Each page is a fresh snapshot.',
   'Continue grouped summaries with group_offset=next_group_offset. Copy nextCursor unchanged with identical filters for row pages. Default 10, maximum 25. Multi-number lists show up to 25. phone_count includes all links.',
-  'Use contacts for unique-number analysis. Untouched means a linked listing with no saved AI execution, retained dial, AI target, assignment or current warehouse match in the linked data.',
+  'Use contacts for unique-number analysis. Untouched means a linked listing with no saved AI execution, retained dial, AI target, assignment, matched device call or current warehouse match in the linked data.',
+  'Contact totals ending in _links count associations. A shared assignment can link to multiple numbers. Use the assignments report for episode counts and manual_attempts for effective logs. Unlinked means no eligible number.',
+  'Group executions and ai_attempts by provider_batch_uid to include unmatched batches. batch_uid means a local batch. Use batch_link to distinguish unmatched from unbatched.',
+  'Onboarded means staff marked Added with a recorded reference. First attempt delay uses the first effective log after assignment. Device imports and assignment history may be incomplete.',
   'Contact AI verdict uses latest conclusive result across all time. Batch member verdict uses latest execution in that batch. Balance blocks are never dials. Null UIDs cannot establish links.',
   'Use entity_uid from an assignment as listing_uid for record or execution_uid for call. Staff and property matches are current. A linked assignment does not establish which phone was contacted.',
   'Cents are summed over priced executions only. Confirm price coverage before computing unit costs. Rent values have no normalized period or unit. Device data only includes matched numbers.',
 ];
-
-function metrics(d: Definition) {
-  const terms = ['count(*)::int AS rows'];
-  if (d.keys.includes('phone_uid'))
-    terms.push(
-      'count(DISTINCT phone_uid)::int AS distinct_phones',
-      'count(*) FILTER(WHERE phone_uid IS NULL)::int AS unlinked',
-    );
-  for (const field of d.booleans) terms.push(`count(*) FILTER(WHERE ${field})::int AS ${field}`);
-  for (const field of d.numbers) {
-    if (field === 'inference_version') continue;
-    if (['area_sqft', 'carpet_sqft', 'built_up_sqft', 'rent_value', 'open_age_days'].includes(field)) {
-      terms.push(`round(avg(${field})::numeric,2) AS mean_${field}`, `count(${field})::int AS known_${field}`);
-    } else terms.push(`sum(${field}) AS ${field}`);
-  }
-  if (d.numbers.includes('cost_cents') && !d.numbers.includes('priced_executions'))
-    terms.push('count(cost_cents)::int AS priced_executions');
-  for (const key of ['ai_result', 'outcome'])
-    if (d.labels.includes(key)) {
-      for (const result of ['Available', 'Unavailable', 'Unclear'])
-        terms.push(`count(*) FILTER(WHERE ${key}='${result}')::int AS ${key}_${result.toLowerCase()}`);
-      terms.push(`count(*) FILTER(WHERE ${key} IS NULL)::int AS ${key}_missing`);
-    }
-  if (d.labels.includes('state'))
-    for (const value of ['open', 'done', 'dropped'])
-      terms.push(`count(*) FILTER(WHERE state='${value}')::int AS ${value}`);
-  if (d.labels.includes('allocation')) terms.push('count(assignment_uid)::int AS assigned');
-  return terms.join(', ');
-}
 
 async function queryReport(client: PoolClient, report: Dataset, request: InsightRequest) {
   const { input, mode, dates, query } = request;
@@ -89,7 +63,7 @@ async function queryReport(client: PoolClient, report: Dataset, request: Insight
   if (report === 'contacts') {
     const listing: string[] = [];
     ranges('l', 'area_sqft', listing);
-    for (const field of ['city', 'region', 'property_type'])
+    for (const field of ['city', 'region', 'property_type', 'listing_status'])
       if (input[field]) listing.push(`lower(l.${field})=lower(${bind(input[field])})`);
     if (listing.length)
       where.push(
@@ -145,6 +119,9 @@ async function queryReport(client: PoolClient, report: Dataset, request: Insight
         : `r.${group}::text`;
   // Count distinct linked phones independently. Expanding arrays in the main aggregate
   // would multiply assignments, durations and outcomes on multi-number listings.
+  const metrics = Object.entries(summaryMetrics(report, d))
+    .map(([field, metric]) => metric.sql + ' AS ' + field)
+    .join(', ');
   const many = d.keys.includes('phone_uids');
   const sets = group ? 'GROUP BY GROUPING SETS ((),(dimension))' : '';
   const grouping = group ? 'GROUPING(dimension)' : '1';
@@ -152,7 +129,7 @@ async function queryReport(client: PoolClient, report: Dataset, request: Insight
   const statement = `WITH selected AS ${many ? 'MATERIALIZED' : ''} (
     SELECT ${dimension} AS dimension, ${d.columns.map((k) => 'r.' + k).join(',')} ${from()}
   ), totals AS (
-    SELECT ${grouping} AS overall, ${key}, ${metrics(d)} FROM selected ${sets}
+    SELECT ${grouping} AS overall, ${key}, ${metrics} FROM selected ${sets}
   ) ${
     many
       ? `, distincts AS (

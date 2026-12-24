@@ -6,7 +6,7 @@ import { withConsoleWriteTransaction, withReadOnlyTransaction } from './db';
 import { HttpError } from './errors';
 import { anonymousRequestLimit, checkFailedCredential, noteFailedCredential, rateLimit } from './rate-limit';
 import { boundedOAuthBody, consentCookie, createConsent, hashOAuth, MCP_ACCESS_SECONDS, MCP_CODE_SECONDS, MCP_REFRESH_SECONDS, mcpResource,
-  OAuthError, oauthErrorResponse, oauthFail, oauthHeaders, oauthResponse, oauthScopes, parameters, parseAuthorization, randomOAuth, readConsent,
+  CLAUDE_CALLBACK, OAuthError, oauthErrorResponse, oauthFail, oauthHeaders, oauthResponse, oauthScopes, parameters, parseAuthorization, randomOAuth, readConsent,
   requireMcpEnabled, validateRedirect, MCP_UNUSED_CLIENT_SECONDS, type AuthorizationRequest } from './mcp-oauth-protocol';
 export { authorizationServerMetadata, protectedResourceMetadata } from './mcp-oauth-protocol';
 
@@ -56,6 +56,7 @@ async function currentGrantKey(client: PoolClient, grant: Grant): Promise<KeyReg
   if (grant.revoked_at !== null || !Number.isFinite(milliseconds(grant.expires_at)) || milliseconds(grant.expires_at) <= Date.now() || grant.resource !== mcpResource()) {
     oauthFail('invalid_grant', 'Reconnect this connector.');
   }
+  if (grant.scopes.includes(INSIGHTS_SCOPE) && grant.scopes.length !== 1) oauthFail('invalid_grant', 'Reconnect this connector.');
   const current = grant.key_source === 'database' ? await findDatabaseKey(client, grant.key_hash)
     : parseKeyRegistry().find(key => key.id === grant.key_id && key.hash === grant.key_hash);
   if (!current || current.id !== grant.key_id || current.hash !== grant.key_hash || current.employeeEmail !== grant.employee_email
@@ -81,7 +82,8 @@ export async function revalidateMcpGrant(client: PoolClient, key: KeyRegistratio
       AND g.revoked_at IS NULL AND g.expires_at > CURRENT_TIMESTAMP AND g.resource = $3
       AND g.key_id = $4 AND g.key_hash = $5 AND g.employee_id = $6 AND g.employee_email = $7`,
   [metadata.mcpGrantId, metadata.mcpAccessHash, mcpResource(), key.id, key.hash, key.employeeId, key.employeeEmail]);
-  if (result.rows.length !== 1 || key.scopes.some(scope => !result.rows[0].scopes.includes(scope))) {
+  if (result.rows.length !== 1 || (key.scopes.includes(INSIGHTS_SCOPE) && result.rows[0].scopes.length !== 1)
+    || key.scopes.some(scope => !result.rows[0].scopes.includes(scope))) {
     throw new HttpError(401, 'UNAUTHORIZED', 'Reconnect the connector to authorize this request.');
   }
 }
@@ -131,7 +133,10 @@ async function register(request: Request, deps: McpOAuthDependencies) {
   const grants = body.grant_types ?? ['authorization_code', 'refresh_token'];
   if (!Array.isArray(grants) || !grants.includes('authorization_code') || grants.length > 2 || grants.some(value => !['authorization_code', 'refresh_token'].includes(String(value)))) oauthFail('invalid_client_metadata', 'Only authorization-code and refresh grants are supported.');
   if (body.response_types !== undefined && (!Array.isArray(body.response_types) || body.response_types.length !== 1 || body.response_types[0] !== 'code')) oauthFail('invalid_client_metadata', 'Only code responses are supported.');
-  const scopes = oauthScopes(body.scope);
+  // A broad discovery request can come from any trusted MCP client. Narrow it
+  // before saving the registration or showing the consent screen.
+  const scopes = oauthScopes(body.scope).filter(scope => scope !== INSIGHTS_SCOPE || redirects.includes(CLAUDE_CALLBACK));
+  if (!scopes.length) oauthFail('invalid_scope', 'Call insights requires the dedicated Claude connection.');
   const id = randomOAuth('wog_client_');
   const removed = await deps.writeTransaction(async client => {
     const lock = (await client.query('SELECT pg_try_advisory_xact_lock(1784056941, 1802406255) AS locked')).rows[0];
@@ -197,7 +202,7 @@ async function approve(request: Request, deps: McpOAuthDependencies) {
     const key = await authenticateRequestKey(keyRequest, hash => findDatabaseKey(client, hash));
     const principal = await resolvePrincipal(client, key);
     const scopes = authorization.scopes.filter(scope => key.scopes.includes(scope) && principal.scopes.includes(scope));
-    if (scopes.includes(INSIGHTS_SCOPE) && (scopes.length !== 1 || authorization.redirectUri !== 'https://claude.ai/api/mcp/auth_callback'))
+    if (scopes.includes(INSIGHTS_SCOPE) && (scopes.length !== 1 || authorization.redirectUri !== CLAUDE_CALLBACK))
       oauthFail('invalid_scope', 'Call insights requires the dedicated Claude connection.', 403);
     if (!scopes.length) oauthFail('invalid_scope', 'This employee has none of the requested permissions.', 403);
     deps.limit(`authorize:${key.id}`, 20);

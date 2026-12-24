@@ -23,15 +23,19 @@ SELECT 'b0000000-0000-4000-8000-000000000002','+91810000000'||i,'a0000000-0000-4
 INSERT INTO bolna_call_logs(id,phone_id,call_type,to_number,status,batch_id,call_created_at,llm_availability,
  total_cost,duration_secs,transcript,expected_rent,confidence,recording_url,context_details)
 SELECT ('c0000000-0000-4000-8000-00000000000'||i)::uuid,p.phone_id,'outbound',
- CASE WHEN i=4 THEN '+448100000001' ELSE p.phone END,st,'private-batch',at_time::timestamptz,result,
+ CASE WHEN i=4 THEN '+448100000001' ELSE p.phone END,st,CASE WHEN i=4 THEN 'private-batch-orphan' ELSE 'private-batch' END,at_time::timestamptz,result,
  cost,24,'Hidden Owner 8100000001','8100000001','Godamwale','https://hidden.example.test','{"name":"Hidden Owner"}'
 FROM (VALUES(1,1,'completed','2026-10-01 18:29:59Z','Available',12.5),(2,1,'no-answer','2026-10-01 18:30:00Z',NULL,1.5),
  (3,2,'balance-low','2026-10-02 12:00:00Z',NULL,NULL),(4,1,'Hidden Owner','2026-10-03 12:00:00Z',NULL,NULL)) l(i,n,st,at_time,result,cost)
  JOIN raw_phone_numbers p ON p.phone_last10='810000000'||n;
+-- Valid destination on a legacy execution lacking the optional FK. Toxic numeric fields on the foreign call.
+UPDATE bolna_call_logs SET phone_id=NULL WHERE status='no-answer';
+UPDATE bolna_call_logs SET total_cost=8100000001,duration_secs=1800000001,inference_version=1800000001 WHERE status='Hidden Owner';
 INSERT INTO bolna_ai_attempts(execution_id,provider_call_id,phone_last10,batch_id,direction,status,confirmed_conversation,initiated_at,raw,first_observed_at,last_observed_at)
 SELECT c.id,dial,c.phone_last10,c.batch_id,c.call_type,c.status,c.status='completed',c.call_created_at,'{}',now(),now()
 FROM bolna_call_logs c CROSS JOIN (VALUES('private-dial'),('private-retry')) v(dial)
 WHERE c.status IN ('completed','balance-low') OR c.status='no-answer' AND dial='private-dial';
+UPDATE bolna_ai_attempts SET duration_seconds=8100000001,conversation_seconds=8100000001 WHERE provider_call_id='private-retry';
 INSERT INTO bolna_assignment_batches(id,intent_key,created_by,entity_type,distribution,assignees,selection,request_hash)
 VALUES('d0000000-0000-4000-8000-000000000001',gen_random_uuid(),'lead@wareongo.com','record','single',
  ARRAY['staff@wareongo.com'],'{"source":"Godamwale"}','hidden');

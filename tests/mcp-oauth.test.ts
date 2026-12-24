@@ -380,6 +380,11 @@ describe('MCP OAuth token lifecycle and employee isolation', () => {
     const client = await (await handleMcpOAuthRequest(jsonRequest('/oauth/register', {
       client_name: 'Other client', redirect_uris: [other + '/callback'],
     }), 'register', db.deps)).json();
+    expect(client.scope).not.toContain('calls.insights:read');
+    const explicit = await handleMcpOAuthRequest(jsonRequest('/oauth/register', {
+      client_name: 'Other client', redirect_uris: [other + '/callback'], scope: 'calls.insights:read',
+    }), 'register', db.deps);
+    expect(explicit.status).toBe(400);
     const params = new URLSearchParams({ response_type: 'code', client_id: client.client_id, redirect_uri: other + '/callback',
       resource, code_challenge: challenge, code_challenge_method: 'S256', state: 'test' });
     const start = await handleMcpOAuthRequest(new Request(origin + '/api/oauth/authorize?' + params), 'authorize', db.deps);

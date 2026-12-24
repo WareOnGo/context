@@ -9,12 +9,12 @@ import { readInsights } from '../src/lib/call-insights';
 import { withInsightRead } from '../src/lib/call-performance-db';
 import { INSIGHTS_SCOPE, type KeyRegistration } from '../src/lib/auth';
 import { insightReports } from '../src/lib/tools/call-insights';
-import { reports } from '../src/lib/call-insights-query';
+import { reports, reviewedLabels } from '../src/lib/call-insights-query';
 
 const connection = process.env.CONTEXT_INSIGHTS_TEST_DATABASE_URL;
 const load = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const privateData =
-  /810000000|820000000|7654321|Hidden Owner|Private Road|private-batch|private-dial|private-account|hidden\.example|Godamwale|Warehouse Now|[abcd]0000000-0000-4000-8000-00000000000|phone_last10|phone_id|warehouse_id|owner_name|source_record_id|"(address|source|metadata|name|notes|remarks|recording_url|transcript|raw|context_details)"/i;
+  /810000000|1800000001|820000000|7654321|Hidden Owner|Private Road|private-batch|private-dial|private-account|hidden\.example|Godamwale|Warehouse Now|[abcd]0000000-0000-4000-8000-00000000000|phone_last10|phone_id|warehouse_id|owner_name|source_record_id|"(address|source|metadata|name|notes|remarks|recording_url|transcript|raw|context_details)"/i;
 const oldUrl = 'https://context.example.test';
 describe.skipIf(!connection)(
   'Claude reports via MCP, real dashboard migrations and restricted PostgreSQL reader',
@@ -42,6 +42,7 @@ describe.skipIf(!connection)(
       expect(JSON.stringify(result)).not.toMatch(privateData);
       expect(result.structuredContent).toMatchObject({
         status: 200,
+        source_path: '/mcp#call_insights_' + name,
         meta: { toolName: 'call_insights_' + name },
         data: { read_only: true, coverage: { callyzer_status: 'stale' } },
       });
@@ -104,6 +105,9 @@ describe.skipIf(!connection)(
         'call_performance.assignments',
       ])
         await expect(reader.query('select * from ' + relation + ' limit 0')).rejects.toMatchObject({ code: '42501' });
+      const extension = await reader.query(`SELECT n.nspname,has_schema_privilege(current_user,n.oid,'USAGE') AS usable
+        FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pgcrypto'`);
+      if (extension.rows[0].nspname === 'extensions') expect(extension.rows[0].usable).toBe(false);
       await expect(reader.query('delete from call_insights.contacts')).rejects.toThrow();
       expect((await reader.query('show transaction_read_only')).rows[0].transaction_read_only).toBe('on');
     });
@@ -127,6 +131,7 @@ describe.skipIf(!connection)(
     it('uses the same stable token across reports and migration reapplication without joining foreign numbers', async () => {
       const row = (await read('listings', { city: 'Bengaluru', mode: 'rows' })).items[0];
       expect(row.phone_count).toBe(2);
+      expect((await read('listings', { city: 'bangalore' })).totals.rows).toBe(1);
       const uid = (await read('contacts', { mode: 'rows', min_listing_count: 2 })).items[0].phone_uid;
       expect(row.phone_uids).toContain(uid);
       await owner.query(load('../scripts/sql/call-insights.sql'));
@@ -159,6 +164,94 @@ describe.skipIf(!connection)(
       expect((await read('manual_members', { allocation: 'excluded_ai' })).totals.rows).toBe(1);
       expect((await read('assignments')).totals).toMatchObject({ rows: 1, distinct_phones: 2, manual_attempts: 1 });
     });
+    it('keeps provider-only grouping and drops implausible numeric values before filtering and aggregation', async () => {
+      const orphan = (await read('executions', { mode: 'rows', batch_link: 'unmatched' })).items[0];
+      expect(orphan).toMatchObject({
+        batch_uid: null,
+        status: 'other',
+        phone_uid: null,
+        cost_cents: null,
+        duration_seconds: null,
+        inference_version: null,
+      });
+      expect(orphan.provider_batch_uid).toBeTruthy();
+      expect((await read('executions', { provider_batch_uid: orphan.provider_batch_uid })).totals).toMatchObject({
+        rows: 1,
+        priced_executions: 0,
+        cost_cents: null,
+        unlinked: 1,
+      });
+      expect((await read('executions', { group_by: 'provider_batch_uid' })).groups.map((g) => g.metrics.rows)).toEqual([
+        3, 1,
+      ]);
+      expect((await read('executions', { min_duration_seconds: 86401 })).totals.rows).toBe(0);
+      expect((await read('ai_attempts', { min_conversation_seconds: 86401 })).totals.rows).toBe(0);
+      const batch = (await read('batches', { kind: 'ai', mode: 'rows' })).items[0];
+      for (const report of ['ai_members', 'ai_attempts'])
+        expect((await read(report, { provider_batch_uid: batch.provider_batch_uid })).totals.rows).toBe(2);
+    });
+    it('keeps multi-number associations separate from actual episodes and follows the handoff to history', async () => {
+      const numbers = await read('contacts');
+      expect(numbers.totals).toMatchObject({
+        listing_links: 4,
+        assignment_links: 2,
+        manual_attempt_links: 2,
+        device_calls: 1,
+      });
+      expect(numbers.totals).not.toHaveProperty('assignments');
+      const members = await read('ai_members', { caller: 'staff@wareongo.com', mode: 'rows' });
+      expect(members.items).toHaveLength(2);
+      const { assignment_uid, phone_uid } = members.items[0];
+      const assignment = (await read('assignments', { assignment_uid, mode: 'rows' })).items[0];
+      expect(assignment).toMatchObject({ unbatched: false, first_attempt_delay_seconds: 0, onboarded: false });
+      expect((await read('assignments', { unbatched: true })).totals).toMatchObject({
+        rows: 0,
+        manual_attempts: 0,
+        mean_first_attempt_delay_seconds: null,
+      });
+      expect((await read('changes', { phone_uid, batch_uid: assignment.batch_uid })).totals).toMatchObject({
+        rows: 1,
+        creation: 1,
+        distinct_phones: 2,
+      });
+      expect((await read('manual_members', { attempted: true })).totals.rows).toBe(1);
+    });
+    it('removes device-only contacts from untouched without counting unrelated calls', async () => {
+      try {
+        await owner.query(`INSERT INTO callyzer_calls(account_key,source_id,employee_number,caller_email,client_number,occurred_at,call_type,call_mode,call_method)
+        SELECT 'private-account','test-'||i,'8200000001','staff@wareongo.com','91-810000000'||i,now(),'Outgoing','Voice','PhoneCall' FROM (VALUES(3),(9)) v(i)`);
+        expect((await read('contacts', { untouched: true })).totals.rows).toBe(0);
+        expect((await read('contacts', { min_device_calls: 1 })).totals.rows).toBe(2);
+        expect((await read('device_calls')).totals.rows).toBe(2);
+      } finally {
+        await owner.query(
+          "DELETE FROM callyzer_calls WHERE account_key='private-account' AND source_id IN ('test-3','test-9')",
+        );
+      }
+    });
+    it('fails closed on unreviewed alphabetic labels in grouped results and rows', async () => {
+      const { rows } = await owner.query('select distinct dimension,label from call_insights.labels');
+      for (const [field, labels] of Object.entries(reviewedLabels)) {
+        expect(
+          rows
+            .filter((row) => row.dimension === field)
+            .map((row) => row.label)
+            .sort(),
+        ).toEqual([...labels].sort());
+      }
+      try {
+        await owner.query(
+          "UPDATE call_insights.labels SET label='Private Road' WHERE dimension='city' AND spelling='pune'",
+        );
+        for (const args of [{ group_by: 'city' }, { mode: 'rows' }]) {
+          const result = await execute('listings', args);
+          expect(result.isError).toBe(true);
+          expect(JSON.stringify(result)).not.toMatch(privateData);
+        }
+      } finally {
+        await owner.query("UPDATE call_insights.labels SET label='Pune' WHERE dimension='city' AND spelling='pune'");
+      }
+    });
     it('uses IST bounds, typed booleans, stable keyset ties, limited groups and bound cursors', async () => {
       const input = { date_from: '2026-10-02', date_to: '2026-10-02' };
       expect((await read('executions', input)).totals.rows).toBe(2);
@@ -178,5 +271,30 @@ describe.skipIf(!connection)(
         expect((await execute(name, { ...args, cursor: first.nextCursor, region: 'Delhi' })).isError).toBe(true);
       expect((await read('listings', { region: 'Delhi' })).totals.rows).toBe(0);
     });
+    // Runs last, only in the disposable local container with --scale.
+    it.skipIf(process.env.CONTEXT_INSIGHTS_SCALE !== '1')(
+      'keeps grouped reports within the normal reader timeout at dashboard scale',
+      async () => {
+        await owner.query(load('./fixtures/call-insights-scale.sql'));
+        for (const name of insightReports) {
+          if (name === 'capabilities') continue;
+          const start = performance.now();
+          const result = await read(name, { group_by: 'day' });
+          console.log('Synthetic report', name, Math.round(performance.now() - start), 'ms');
+          expect(result.totals.rows).toBeGreaterThan(0);
+        }
+        const contacts = await read('contacts', { city: 'Bengaluru', min_area_sqft: 20000, mode: 'rows', limit: 25 });
+        expect(contacts.items).toHaveLength(25);
+        const page = await read('contacts', {
+          city: 'Bengaluru',
+          min_area_sqft: 20000,
+          mode: 'rows',
+          cursor: contacts.nextCursor,
+          limit: 25,
+        });
+        expect(new Set([...contacts.items, ...page.items].map((item) => item.phone_uid)).size).toBe(50);
+      },
+      120000,
+    );
   },
 );

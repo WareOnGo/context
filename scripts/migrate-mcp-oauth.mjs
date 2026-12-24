@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import pg from 'pg';
 import { readEnv } from './env-utils.mjs';
 import { migrationDatabaseOptions } from './migrate-knowledge.mjs';
-import { CREDENTIAL_SCOPE_CHECK as scopeCheck } from './credential-scope-sql.mjs';
+import { CREDENTIAL_SCOPE_CHECK as scopeCheck, GRANT_SCOPE_CHECK } from './credential-scope-sql.mjs';
 
 // Explicit one-off migration only. No business table, roster, key or wiki edits.
 const SCHEMA = 'context_mcp_private';
@@ -29,7 +29,7 @@ export const MCP_OAUTH_TABLE_SQL = {
     key_source text NOT NULL CHECK (key_source IN ('environment', 'database')),
     employee_id integer NOT NULL CHECK (employee_id > 0),
     employee_email text NOT NULL CHECK (employee_email = lower(employee_email) AND char_length(employee_email) BETWEEN 3 AND 254),
-    scopes text[] NOT NULL CHECK (${scopeCheck}),
+    scopes text[] NOT NULL CHECK (${GRANT_SCOPE_CHECK}),
     resource text NOT NULL CHECK (char_length(resource) BETWEEN 1 AND 2048),
     expires_at timestamptz NOT NULL,
     consent_hash text NOT NULL UNIQUE CHECK (consent_hash ~ '^[0-9a-f]{64}$'),
@@ -132,12 +132,13 @@ export async function migrateMcpOAuthStorage(client) {
         if (['oauth_clients', 'oauth_grants'].includes(name)) {
           const constraint = table.constraints.find(value => value.name === `${name}_scopes_check` && value.type === 'c');
           if (!constraint) fail('MCP_RELATION_INCOMPATIBLE');
-          if (!['gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:read', 'cms:write', 'calls.performance:read', 'reviews:read', 'calls.insights:read'].every(scope => constraint.definition.includes(`'${scope}'`))) {
-            // This only expands valid scope syntax. Stored registrations and
-            // grants are never widened, reissued, or reauthorized by migration.
+          // Clients can advertise multiple scopes. Issued insights grants must be isolated.
+          const needsIsolation = name === 'oauth_grants' && !constraint.definition.includes("array_position(scopes, 'calls.insights:read'");
+          if (needsIsolation || !['gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:read', 'cms:write', 'calls.performance:read', 'reviews:read', 'calls.insights:read'].every(scope => constraint.definition.includes(`'${scope}'`))) {
+            // Migration preserves the scopes of stored registrations and grants.
             await client.query(`ALTER TABLE context_mcp_private.${name}
               DROP CONSTRAINT ${name}_scopes_check,
-              ADD CONSTRAINT ${name}_scopes_check CHECK (${scopeCheck})`);
+              ADD CONSTRAINT ${name}_scopes_check CHECK (${name === 'oauth_grants' ? GRANT_SCOPE_CHECK : scopeCheck})`);
             table = await inspectTable(client, name);
             await client.query(`COMMENT ON TABLE context_mcp_private.${name} IS '${TABLE_MARKER}${table.signature}'`);
           }

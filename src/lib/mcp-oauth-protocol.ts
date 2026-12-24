@@ -49,12 +49,13 @@ export function trustedRedirectOrigins() {
 function localUrl(url: URL) {
   return consoleOrigin().startsWith('http:') && url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 }
+export const CLAUDE_CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
 export function validateRedirect(value: unknown): string {
   if (typeof value !== 'string' || value.length > 2048 || /[\s\\\u0000-\u001f\u007f]/.test(value)) oauthFail('invalid_redirect_uri', 'The callback URL is not allowed.');
   let url: URL;
   try { url = new URL(value); } catch { oauthFail('invalid_redirect_uri', 'The callback URL is not allowed.'); }
   if (url.username || url.password || url.hash || url.search || url.href !== value) oauthFail('invalid_redirect_uri', 'The callback URL is not allowed.');
-  if (value === 'https://claude.ai/api/mcp/auth_callback') return value;
+  if (value === CLAUDE_CALLBACK) return value;
   if (localUrl(url)) return value;
   const extra = trustedRedirectOrigins();
   extra.delete('https://claude.ai');

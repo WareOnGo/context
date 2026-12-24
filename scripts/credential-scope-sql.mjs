@@ -22,4 +22,6 @@ function check(scopes) {
   AND cardinality(scopes) = (${unique})`;
 }
 export const CREDENTIAL_SCOPE_CHECK = check([...standard, 'calls.insights:read']);
+export const GRANT_SCOPE_CHECK = `${CREDENTIAL_SCOPE_CHECK}
+  AND (array_position(scopes, 'calls.insights:read') IS NULL OR cardinality(scopes) = 1)`;
 export const CONSOLE_CREDENTIAL_SCOPE_CHECK = `scopes @> ARRAY['knowledge:read']::text[] AND ${check(standard)}`;

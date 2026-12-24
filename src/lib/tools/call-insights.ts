@@ -6,7 +6,7 @@ const tools = {
   ],
   contacts: [
     'Analyze unique contact numbers',
-    'One row per normalized number. Find untouched inventory, repeat targeting, AI-to-manual gaps and warehouse matches. Latest conclusive AI result excludes balance blocks. Manual state selects open then most recently assigned work.',
+    'One row per normalized number. Find untouched inventory, repeat targeting, AI-to-manual gaps and warehouse matches. Latest conclusive AI result excludes balance blocks. Manual state selects open then most recently assigned work. Totals ending in _links count associations and can repeat shared work.',
   ],
   listings: [
     'Analyze property listings',
@@ -14,7 +14,7 @@ const tools = {
   ],
   executions: [
     'Analyze AI executions',
-    'One saved execution including blocks, costs in cents, structured measurements and inference flags. Use ai_attempts for provider dials and contacts for latest conclusive results.',
+    'One saved execution including blocks, costs in cents, structured measurements and inference flags. Use provider_batch_uid to include batches without a local batch_uid. Use ai_attempts for provider dials and contacts for latest conclusive results.',
   ],
   ai_attempts: [
     'Analyze AI dials and retries',
@@ -22,7 +22,7 @@ const tools = {
   ],
   assignments: [
     'Analyze assignment workload',
-    'One assignment episode with board stage, open age, follow-up, staff outcome, correction and warehouse flags. A call entity means an AI review. Dates select assignment time unless date_field overrides it.',
+    'One assignment episode with stage, open age, first recorded attempt delay, retry_due, outcome and warehouse flags. Use unbatched for legacy work. A call entity means an AI review. Dates select assignment time unless date_field overrides it.',
   ],
   board: [
     'Analyze the caller funnel',
@@ -30,7 +30,7 @@ const tools = {
   ],
   changes: [
     'Inspect assignment history',
-    'One retained structured assignment change. Filter by assignment_uid. Missing history cannot establish creation state or the first contact.',
+    'One retained structured assignment change. Filter by assignment_uid, current phone_uid link or batch_uid. Missing history cannot establish creation state or the first contact.',
   ],
   manual_attempts: [
     'Analyze logged manual attempts',
@@ -50,7 +50,7 @@ const tools = {
   ],
   ai_members: [
     'Compare AI batch performance',
-    'One target per batch and number. Group by batch_uid for costs, confirmed conversations, failures and latest in-batch verdict. State, stage and manual outcome describe the latest assignment since batch creation. Warehouse matches are current. Neither proves attribution.',
+    'One target per batch and number. Group by batch_uid for costs, confirmed conversations, failures and latest in-batch verdict. Caller, stage and manual outcome describe the latest assignment since batch creation. Warehouse matches are current. Neither proves attribution.',
   ],
   manual_members: [
     'Analyze manual batch selections',

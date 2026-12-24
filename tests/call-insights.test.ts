@@ -85,6 +85,9 @@ describe('isolated call insights', () => {
     'mode=rows&mode=summary',
     'min_area_sqft=5&max_area_sqft=4',
     'city=Plot%2014',
+    'city=Private%20Road',
+    'property_type=Warehouse%20Now',
+    'listing_status=Godamwale',
     'sort=id_desc',
     'caller=owner@example.com',
     '__proto__=x',
@@ -102,13 +105,14 @@ describe('isolated call insights', () => {
       analyst = false;
       return { private: 'must not deliver' };
     });
+    const audit = vi.fn();
     const read = (path: string, claudeInsights = true, key = dedicated) =>
       handleApiRequest(new Request(origin + '/api/v1/' + path), path.split('/'), {
         transaction,
         authenticate: () => key,
         claudeInsights,
         insights: insights as never,
-        audit: vi.fn(),
+        audit,
       });
     const path = 'calls/insights/contacts';
     expect((await read(path, false)).status).toBe(403);
@@ -121,5 +125,6 @@ describe('isolated call insights', () => {
     expect(result.status).toBe(403);
     expect(await result.text()).not.toContain('must not deliver');
     expect(insights).toHaveBeenCalledOnce();
+    expect(audit).toHaveBeenLastCalledWith(expect.objectContaining({ operation: path, status: 403 }));
   });
 });

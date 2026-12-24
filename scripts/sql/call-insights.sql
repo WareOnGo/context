@@ -27,11 +27,13 @@ ON CONFLICT DO NOTHING;
 DO $migration$ DECLARE ext name;
 BEGIN
   SELECT n.nspname INTO STRICT ext FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE e.extname='pgcrypto';
+  -- Bind the extension function at installation. On Supabase the extension schema
+  -- can be private. A quoted SQL body would resolve it again under reader privileges.
   EXECUTE format($ddl$
     CREATE OR REPLACE FUNCTION call_insights.uid(kind text, identifier text, k text)
-    RETURNS uuid LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $f$
-      SELECT left(encode(%I.hmac(kind||':'||identifier,k,'sha256'),'hex'),32)::uuid
-    $f$ $ddl$,ext);
+    RETURNS uuid LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+      RETURN left(encode(%I.hmac(kind||':'||identifier,k,'sha256'),'hex'),32)::uuid
+    $ddl$,ext);
 END $migration$;
 -- These labels are curated, never derived from free text. Unknowns remain NULL.
 CREATE TABLE IF NOT EXISTS call_insights.labels (
@@ -56,10 +58,10 @@ CREATE OR REPLACE FUNCTION call_insights.status(s text) RETURNS text LANGUAGE sq
    'balance-low','call-disconnected','initiated','ringing','in-progress','queued','scheduled','pending',
    'created','creating','sending','sent','scheduling','unknown','reconciling','stubbed','running',
    'paused','scheduled_pending','partially-completed','disconnected','processing','retrying','in_progress',
-   'create_failed','schedule_failed','create_unknown','schedule_unknown','rejected','timeout') THEN s
+   'create_failed','schedule_failed','create_unknown','schedule_unknown','rejected','timeout','uncertain','executed') THEN s
    WHEN s IS NOT NULL THEN 'other' END
 $$;
--- The fast path handles the canonical +91 format without re-parsing it on each join.
+-- Resolve a missing execution FK only from a validated full destination. A conflicting FK never matches.
 -- Match the AI grid's India destination rule. A shared suffix is insufficient.
 CREATE OR REPLACE FUNCTION call_insights.india(number_text text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
  SELECT CASE WHEN v ~ '^([+]?91|0091|0)?[0-9]{10}$' THEN right(v,10) END
@@ -80,8 +82,8 @@ CREATE OR REPLACE VIEW call_insights.links AS
  FROM public.raw_phones r JOIN call_insights.phones p USING(phone_id)
  UNION ALL
  SELECT 'call',c.id,p.phone_uid,p.phone_last10,true,p.phone_id
- FROM public.bolna_call_logs c JOIN call_insights.phones p ON p.phone_id=c.phone_id
- WHERE p.phone_last10=call_insights.india(CASE WHEN c.call_type='inbound' THEN c.from_number ELSE c.to_number END);
+ FROM public.bolna_call_logs c JOIN call_insights.phones p ON (c.phone_id IS NULL OR p.phone_id=c.phone_id)
+ AND p.phone_last10=call_insights.india(CASE WHEN c.call_type='inbound' THEN c.from_number ELSE c.to_number END);
 CREATE OR REPLACE VIEW call_insights.entity_links AS
  SELECT entity_type,entity_id,array_agg(phone_uid ORDER BY is_primary DESC,phone_uid) phone_uids,
   bool_or(m.warehouse_count>0) IS TRUE warehouse_matched,
@@ -104,24 +106,27 @@ CREATE OR REPLACE VIEW call_insights.listings WITH (security_barrier=true) AS
 
 CREATE OR REPLACE VIEW call_insights.provider_batches AS
  SELECT bolna_batch_id,(array_agg(id))[1] id,(array_agg(agent_language))[1] lang
- FROM public.call_batches WHERE bolna_batch_id IS NOT NULL GROUP BY 1 HAVING count(*)=1;
+ FROM public.call_batches WHERE nullif(trim(bolna_batch_id),'') IS NOT NULL GROUP BY 1 HAVING count(*)=1;
 
 CREATE OR REPLACE VIEW call_insights.call_facts AS
- SELECT c.id,c.batch_id,p.phone_id,c.call_created_at,c.needs_review,c.total_cost AS cost_cents,c.duration_secs AS duration_seconds,
+ SELECT c.id,c.batch_id,p.phone_id,c.call_created_at,c.needs_review,CASE WHEN c.total_cost BETWEEN 0 AND 100000000 THEN c.total_cost END cost_cents,
+   CASE WHEN c.duration_secs BETWEEN 0 AND 86400 THEN c.duration_secs END duration_seconds,
    call_insights.status(c.status) status,
    CASE WHEN c.status='balance-low' THEN NULL WHEN public.bolna_availability(c.status,c.llm_availability) IN ('Available','Unavailable')
-     THEN public.bolna_availability(c.status,c.llm_availability) ELSE 'Unclear' END ai_result
- FROM public.bolna_call_logs c LEFT JOIN call_insights.phones p ON p.phone_id=c.phone_id AND
+     THEN public.bolna_availability(c.status,c.llm_availability) ELSE 'Unclear' END ai_result,
+   p.phone_uid,p.phone_last10,c.agent_id,c.processed_at,c.call_type,c.answered_by_vm,c.enriched,
+   CASE WHEN c.inference_version BETWEEN 0 AND 999999 THEN c.inference_version END inference_version,
+   c.confidence,c.built_up_area_sqft,c.carpet_area_sqft,c.expected_rent,c.possession,
+   nullif(trim(c.transcript),'') IS NOT NULL has_transcript,nullif(trim(c.recording_url),'') IS NOT NULL has_recording
+ FROM public.bolna_call_logs c LEFT JOIN call_insights.phones p ON (c.phone_id IS NULL OR p.phone_id=c.phone_id) AND
    p.phone_last10=call_insights.india(CASE WHEN c.call_type='inbound' THEN c.from_number ELSE c.to_number END);
 
 CREATE OR REPLACE VIEW call_insights.executions WITH (security_barrier=true) AS
- SELECT call_insights.uid('call',c.id::text,s.k) execution_uid,p.phone_uid,
+ SELECT call_insights.uid('call',c.id::text,s.k) execution_uid,c.phone_uid,
    call_insights.uid('ai_batch',b.id::text,s.k) batch_uid,call_insights.uid('agent',c.agent_id::text,s.k) agent_uid,
    CASE WHEN b.lang IN ('english','hindi') THEN b.lang END AS language,
    c.call_created_at, c.processed_at, CASE WHEN c.call_type IN ('inbound','outbound') THEN c.call_type END direction,
-   call_insights.status(c.status) status, c.duration_secs duration_seconds,c.total_cost cost_cents,c.answered_by_vm voicemail,
-   CASE WHEN c.status='balance-low' THEN NULL WHEN public.bolna_availability(c.status,c.llm_availability) IN ('Available','Unavailable')
-     THEN public.bolna_availability(c.status,c.llm_availability) ELSE 'Unclear' END ai_result,
+   c.status,c.duration_seconds,c.cost_cents,c.answered_by_vm voicemail,c.ai_result,
    c.enriched, c.needs_review, c.inference_version,
    CASE WHEN lower(c.confidence) IN ('high','medium','low') THEN lower(c.confidence) END confidence,
    CASE WHEN trim(c.built_up_area_sqft) ~ '^[0-9]{1,8}([.][0-9]{1,2})?$' THEN trim(c.built_up_area_sqft)::numeric END built_up_sqft,
@@ -129,13 +134,13 @@ CREATE OR REPLACE VIEW call_insights.executions WITH (security_barrier=true) AS
    CASE WHEN trim(c.expected_rent) ~ '^[0-9]{1,8}([.][0-9]{1,2})?$' THEN trim(c.expected_rent)::numeric END rent_value,
    public.bolna_rent_mentioned(c.expected_rent) rent_mentioned,
    nullif(trim(c.possession),'') IS NOT NULL possession_mentioned,
-   nullif(trim(c.transcript),'') IS NOT NULL has_transcript,nullif(trim(c.recording_url),'') IS NOT NULL has_recording,
-   coalesce(m.warehouse_count>0,false) warehouse_matched,coalesce(m.warehouse_match_needs_review,false) warehouse_match_needs_review
- FROM public.bolna_call_logs c CROSS JOIN call_insights.secret s
- LEFT JOIN call_insights.phones p ON p.phone_id=c.phone_id AND
-   p.phone_last10=call_insights.india(CASE WHEN c.call_type='inbound' THEN c.from_number ELSE c.to_number END)
+   c.has_transcript,c.has_recording,
+   coalesce(m.warehouse_count>0,false) warehouse_matched,coalesce(m.warehouse_match_needs_review,false) warehouse_match_needs_review,
+   call_insights.uid('provider_batch',nullif(trim(c.batch_id),''),s.k) provider_batch_uid,
+   CASE WHEN nullif(trim(c.batch_id),'') IS NULL THEN 'unbatched' WHEN b.id IS NULL THEN 'unmatched' ELSE 'linked' END batch_link
+ FROM call_insights.call_facts c CROSS JOIN call_insights.secret s
  LEFT JOIN call_insights.provider_batches b ON b.bolna_batch_id=c.batch_id
- LEFT JOIN call_insights.matches m ON m.phone_last10=p.phone_last10;
+ LEFT JOIN call_insights.matches m ON m.phone_last10=c.phone_last10;
 
 -- One row per observed provider dial, including genuine retries. Missing or
 -- conflicting destinations stay execution-scoped. Balance blocks are not dials.
@@ -158,14 +163,18 @@ CREATE OR REPLACE VIEW call_insights.dial_facts AS
    ORDER BY contact_key,provider_call_id,public.bolna_status_rank(status) DESC,provider_updated_at DESC NULLS LAST,last_observed_at DESC,execution_id
  )
  SELECT execution_id,contact_key,provider_call_id,phone_id,agent_id,batch_id,direction,status,initiated_at,
-   duration_seconds,conversation_seconds,confirmed_conversation FROM chosen;
+   CASE WHEN duration_seconds BETWEEN 0 AND 86400 THEN duration_seconds END duration_seconds,
+   CASE WHEN conversation_seconds BETWEEN 0 AND 86400 THEN conversation_seconds END conversation_seconds,
+   confirmed_conversation FROM chosen;
 CREATE OR REPLACE VIEW call_insights.ai_attempts WITH (security_barrier=true) AS
  SELECT call_insights.uid('dial',a.contact_key||':'||a.provider_call_id,s.k) attempt_uid,call_insights.uid('phone',a.phone_id::text,s.k) phone_uid,
    call_insights.uid('call',a.execution_id::text,s.k) execution_uid,
    call_insights.uid('ai_batch',b.id::text,s.k) batch_uid,call_insights.uid('agent',a.agent_id,s.k) agent_uid,
    CASE WHEN a.direction IN ('inbound','outbound') THEN a.direction END direction,
    call_insights.status(a.status) status,a.initiated_at,a.duration_seconds,a.conversation_seconds,
-   a.confirmed_conversation connected
+   a.confirmed_conversation connected,
+   call_insights.uid('provider_batch',nullif(trim(a.batch_id),''),s.k) provider_batch_uid,
+   CASE WHEN nullif(trim(a.batch_id),'') IS NULL THEN 'unbatched' WHEN b.id IS NULL THEN 'unmatched' ELSE 'linked' END batch_link
  FROM call_insights.dial_facts a CROSS JOIN call_insights.secret s LEFT JOIN call_insights.provider_batches b ON b.bolna_batch_id=a.batch_id;
 
 -- Only employee accounts can supply a staff label.
@@ -184,11 +193,15 @@ CREATE OR REPLACE VIEW call_insights.assignments WITH (security_barrier=true) AS
    coalesce(l.warehouse_matched,false) warehouse_matched,coalesce(l.warehouse_match_needs_review,false) warehouse_match_needs_review,
    coalesce(m.attempts,0) manual_attempts,coalesce(m.connected,0) connected_attempts,
    coalesce(m.unanswered_days,0) unanswered_days,coalesce(h.changes,0) changes,
-   a.state='done' AND public.bolna_assignment_quality(a.state,a.outcome,a.wh_id,a.remarks,a.disposition,a.closure_reason) IS NOT NULL needs_correction
+   a.state='done' AND public.bolna_assignment_quality(a.state,a.outcome,a.wh_id,a.remarks,a.disposition,a.closure_reason) IS NOT NULL needs_correction,
+   (a.state='open' AND a.disposition=ANY(public.bolna_retry_dispositions()) AND (a.next_due_at IS NULL OR a.next_due_at<=now())) IS TRUE retry_due,
+   (a.added_to_db AND public.bolna_recorded_warehouse(a.wh_id)) IS TRUE onboarded,
+   a.batch_id IS NULL unbatched,m.first_attempt_at,
+   CASE WHEN m.first_attempt_at>=a.assigned_at THEN floor(extract(epoch FROM m.first_attempt_at-a.assigned_at))::bigint END first_attempt_delay_seconds
  FROM public.bolna_assignments a CROSS JOIN call_insights.secret s
  LEFT JOIN call_insights.entity_links l USING(entity_type,entity_id)
  LEFT JOIN call_insights.staff u ON u.email=a.assignee LEFT JOIN call_insights.staff admin ON admin.email=a.assigned_by
- LEFT JOIN (SELECT assignment_id,count(*)::int attempts,
+ LEFT JOIN (SELECT assignment_id,count(*)::int attempts,min(occurred_at) first_attempt_at,
     count(*) FILTER(WHERE disposition IN ('connected','callback','awaiting_confirmation','leased_out','no_property_for_rent'))::int connected,
     count(DISTINCT (occurred_at AT TIME ZONE 'Asia/Kolkata')::date)
       FILTER(WHERE disposition IN ('no_answer','busy','switched_off','owner_unresponsive'))::int unanswered_days
@@ -215,13 +228,21 @@ CREATE OR REPLACE VIEW call_insights.changes WITH (security_barrier=true) AS
    CASE WHEN h.before_values->>'outcome' IN ('Available','Unavailable','Unclear') THEN h.before_values->>'outcome' END previous_outcome,
    CASE WHEN h.after_values->>'outcome' IN ('Available','Unavailable','Unclear') THEN h.after_values->>'outcome' END outcome,
    CASE WHEN h.before_values->>'added_to_db' IN ('true','false') THEN (h.before_values->>'added_to_db')::boolean END previously_added,
-   CASE WHEN h.after_values->>'added_to_db' IN ('true','false') THEN (h.after_values->>'added_to_db')::boolean END staff_marked_added
- FROM public.bolna_assignment_changes h CROSS JOIN call_insights.secret s LEFT JOIN call_insights.staff u ON u.email=h.actor;
+   CASE WHEN h.after_values->>'added_to_db' IN ('true','false') THEN (h.after_values->>'added_to_db')::boolean END staff_marked_added,
+   CASE WHEN h.before_values->>'disposition' IN ('connected','no_answer','busy','switched_off','owner_unresponsive','callback',
+     'awaiting_confirmation','invalid_number','leased_out','no_property_for_rent') THEN h.before_values->>'disposition' END previous_disposition,
+   CASE WHEN h.after_values->>'disposition' IN ('connected','no_answer','busy','switched_off','owner_unresponsive','callback',
+     'awaiting_confirmation','invalid_number','leased_out','no_property_for_rent') THEN h.after_values->>'disposition' END disposition,
+   coalesce(l.phone_uids,'{}') phone_uids,call_insights.uid('manual_batch',a.batch_id::text,s.k) batch_uid
+ FROM public.bolna_assignment_changes h CROSS JOIN call_insights.secret s LEFT JOIN call_insights.staff u ON u.email=h.actor
+ LEFT JOIN public.bolna_assignments a ON a.id=h.assignment_id
+ LEFT JOIN call_insights.entity_links l ON l.entity_type=a.entity_type AND l.entity_id=a.entity_id;
 
 -- Do not expose personal or unrelated device contacts, even as opaque IDs.
 CREATE OR REPLACE VIEW call_insights.device_calls WITH (security_barrier=true) AS
  SELECT call_insights.uid('device',json_build_array(c.account_key,c.source_id)::text,s.k) event_uid,
-   p.phone_uid,u.email caller,c.occurred_at,c.duration_seconds,c.call_type,c.call_method,c.call_mode,c.imported_at
+   p.phone_uid,u.email caller,c.occurred_at,
+   CASE WHEN c.duration_seconds BETWEEN 0 AND 86400 THEN c.duration_seconds END duration_seconds,c.call_type,c.call_method,c.call_mode,c.imported_at
  FROM public.callyzer_calls c CROSS JOIN call_insights.secret s
  JOIN call_insights.phones p ON p.phone_last10=call_insights.india(c.client_number)
  JOIN call_insights.staff u ON u.email=c.caller_email;
@@ -257,6 +278,8 @@ CREATE OR REPLACE VIEW call_insights.ai_members WITH (security_barrier=true) AS
    FROM call_insights.call_facts GROUP BY 1,2
  ), work AS (
    SELECT l.phone_id,max(a.assigned_at) last_assigned_at,
+     (array_agg(a.id ORDER BY a.assigned_at DESC,a.id DESC))[1] assignment_id,
+     (array_agg(a.assignee ORDER BY a.assigned_at DESC,a.id DESC))[1] assignee,
      (array_agg(a.outcome ORDER BY a.assigned_at DESC,a.id DESC))[1] last_outcome,
      (array_agg(a.state ORDER BY a.assigned_at DESC,a.id DESC))[1] last_state,
      (array_agg(a.stage ORDER BY a.assigned_at DESC,a.id DESC))[1] last_stage,
@@ -276,13 +299,17 @@ CREATE OR REPLACE VIEW call_insights.ai_members WITH (security_barrier=true) AS
    m.phone_last10 IS NOT NULL warehouse_matched,coalesce(m.warehouse_match_needs_review,false) warehouse_match_needs_review,
    CASE WHEN w.last_assigned_at>=b.created_at THEN w.last_outcome END outcome,
    CASE WHEN w.last_assigned_at>=b.created_at THEN w.last_state END state,
-   CASE WHEN w.last_assigned_at>=b.created_at THEN w.last_stage END stage
+   CASE WHEN w.last_assigned_at>=b.created_at THEN w.last_stage END stage,
+   call_insights.uid('provider_batch',nullif(trim(b.bolna_batch_id),''),s.k) provider_batch_uid,
+   CASE WHEN w.last_assigned_at>=b.created_at THEN call_insights.uid('assignment',w.assignment_id::text,s.k) END assignment_uid,
+   CASE WHEN w.last_assigned_at>=b.created_at THEN w.last_assigned_at END assigned_at,
+   CASE WHEN w.last_assigned_at>=b.created_at THEN u.email END caller
  FROM targets t JOIN public.call_batches b ON b.id=t.batch_id
  CROSS JOIN call_insights.secret s
  LEFT JOIN call_insights.provider_batches pb ON pb.id=b.id
  LEFT JOIN results r ON r.batch_id=pb.bolna_batch_id AND r.phone_id=t.phone_id
  LEFT JOIN evidence e ON e.batch_id=pb.bolna_batch_id AND e.phone_id=t.phone_id
- LEFT JOIN work w ON w.phone_id=t.phone_id
+ LEFT JOIN work w ON w.phone_id=t.phone_id LEFT JOIN call_insights.staff u ON u.email=w.assignee
  LEFT JOIN call_insights.phones p ON p.phone_id=t.phone_id LEFT JOIN call_insights.matches m ON m.phone_last10=p.phone_last10;
 
 CREATE OR REPLACE VIEW call_insights.manual_members WITH (security_barrier=true) AS
@@ -295,7 +322,9 @@ CREATE OR REPLACE VIEW call_insights.manual_members WITH (security_barrier=true)
    a.added_to_db staff_marked_added,coalesce(m.manual_attempts,0) manual_attempts,coalesce(m.connected,false) connected,
    (a.state='open' AND a.next_due_at<now()) IS TRUE overdue,
    (a.state='open' AND a.disposition=ANY(public.bolna_retry_dispositions()) AND (a.next_due_at IS NULL OR a.next_due_at<=now())) IS TRUE retry_due,
-   a.state='done' AND public.bolna_assignment_quality(a.state,a.outcome,a.wh_id,a.remarks,a.disposition,a.closure_reason) IS NOT NULL needs_correction
+   a.state='done' AND public.bolna_assignment_quality(a.state,a.outcome,a.wh_id,a.remarks,a.disposition,a.closure_reason) IS NOT NULL needs_correction,
+   (a.added_to_db AND public.bolna_recorded_warehouse(a.wh_id)) IS TRUE onboarded,
+   coalesce(m.manual_attempts>0,false) attempted,a.disposition,a.closure_reason,a.assigned_at,a.completed_at
  FROM public.bolna_assignment_batch_items i JOIN public.bolna_assignment_batches b ON b.id=i.batch_id
  CROSS JOIN call_insights.secret s LEFT JOIN public.bolna_assignments a ON a.id=i.assignment_id
  LEFT JOIN call_insights.staff u ON u.email=i.assignee
@@ -311,12 +340,13 @@ CREATE OR REPLACE VIEW call_insights.batches WITH (security_barrier=true) AS
    call_insights.uid('dispatch',b.dispatch_request_id::text,s.k) dispatch_uid,
    b.reconciliation_checked_at,call_insights.status(b.reconciliation_provider_state) provider_status,
    b.last_error IS NOT NULL has_error,b.total selected,b.callable,
-   NULL::text entity_type,NULL::text distribution,NULL::int caller_count
+   NULL::text entity_type,NULL::text distribution,NULL::int caller_count,
+   call_insights.uid('provider_batch',nullif(trim(b.bolna_batch_id),''),s.k) provider_batch_uid
  FROM public.call_batches b CROSS JOIN call_insights.secret s LEFT JOIN call_insights.staff u ON u.email=b.created_by
  UNION ALL
  SELECT call_insights.uid('manual_batch',b.id::text,s.k),'manual',b.created_at,u.email,
    NULL,NULL,CASE WHEN x.open THEN 'open' ELSE 'closed' END,NULL,NULL,NULL,NULL,NULL,NULL,
-   coalesce(i.n,0),NULL,b.entity_type,b.distribution,cardinality(b.assignees)
+   coalesce(i.n,0),NULL,b.entity_type,b.distribution,cardinality(b.assignees),NULL
  FROM public.bolna_assignment_batches b CROSS JOIN call_insights.secret s LEFT JOIN call_insights.staff u ON u.email=b.created_by
  LEFT JOIN (SELECT batch_id,count(*)::int n FROM public.bolna_assignment_batch_items GROUP BY 1) i ON i.batch_id=b.id
  LEFT JOIN (SELECT batch_id,bool_or(state='open') open FROM public.bolna_assignments GROUP BY 1) x ON x.batch_id=b.id;
@@ -335,6 +365,9 @@ CREATE OR REPLACE VIEW call_insights.contacts WITH (security_barrier=true) AS
  ), dials AS (
    SELECT phone_id,count(*)::int attempts,count(*) FILTER(WHERE confirmed_conversation)::int conversations
    FROM call_insights.dial_facts GROUP BY 1
+ ), devices AS (
+   SELECT phone_uid,count(*)::int device_calls,max(occurred_at) last_device_at
+   FROM call_insights.device_calls GROUP BY 1
  ), targets AS (
    SELECT phone_id,count(DISTINCT batch_id)::int ai_batches FROM call_insights.targets GROUP BY 1
  ), work AS (
@@ -358,8 +391,11 @@ CREATE OR REPLACE VIEW call_insights.contacts WITH (security_barrier=true) AS
    w.state,w.stage,w.caller,w.outcome,coalesce(w.manual_attempts,0) manual_attempts,w.next_due_at,
    (w.next_due_at<now()) IS TRUE overdue,coalesce(m.warehouse_count,0) warehouse_count,
    m.phone_last10 IS NOT NULL warehouse_matched,coalesce(m.warehouse_match_needs_review,false) warehouse_match_needs_review,
-   r.phone_id IS NOT NULL AND c.phone_id IS NULL AND d.phone_id IS NULL AND t.phone_id IS NULL AND w.phone_id IS NULL AND m.phone_last10 IS NULL untouched
+   r.phone_id IS NOT NULL AND c.phone_id IS NULL AND d.phone_id IS NULL AND t.phone_id IS NULL AND w.phone_id IS NULL
+     AND m.phone_last10 IS NULL AND v.phone_uid IS NULL untouched,
+   coalesce(v.device_calls,0) device_calls,v.last_device_at
  FROM call_insights.phones p LEFT JOIN records r ON r.phone_id=p.phone_id
+ LEFT JOIN devices v ON v.phone_uid=p.phone_uid
  LEFT JOIN calls c ON c.phone_id=p.phone_id LEFT JOIN dials d ON d.phone_id=p.phone_id
  LEFT JOIN targets t ON t.phone_id=p.phone_id LEFT JOIN work w ON w.phone_id=p.phone_id
  LEFT JOIN call_insights.matches m ON m.phone_last10=p.phone_last10;

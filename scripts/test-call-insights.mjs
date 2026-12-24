@@ -49,6 +49,8 @@ try {
     // The original performance suite removes its cluster role at teardown. Run
     // that suite before installing the dedicated insights database objects.
     await owner.query('CREATE DATABASE context_call_performance_test');
+    // Mirror the restricted Supabase extension namespace without granting the reader access to it.
+    await owner.query('CREATE SCHEMA extensions; CREATE EXTENSION pgcrypto WITH SCHEMA extensions');
     await migrateMcpOAuthStorage(owner);
     await migrateMcpOAuthStorage(owner);
   } finally {
@@ -74,7 +76,11 @@ try {
       'tests/mcp-oauth.test.ts',
       'tests/migrate-credential-scopes.test.ts',
     ],
-    { ...base, CONTEXT_INSIGHTS_TEST_DATABASE_URL: url },
+    {
+      ...base,
+      CONTEXT_INSIGHTS_TEST_DATABASE_URL: url,
+      CONTEXT_INSIGHTS_SCALE: process.argv.includes('--scale') ? '1' : '0',
+    },
   );
 } finally {
   podman('stop', '--time', '2', name);

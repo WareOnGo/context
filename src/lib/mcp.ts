@@ -258,7 +258,9 @@ function registerTools(server: McpServer, key: KeyRegistration, request: Request
         body.error = { ...error, recovery: analyticsRecovery(error.code, response.status) };
       }
     }
-    const result = { source_path: citation.pathname + citation.search, status: response.status, ...body as Record<string, unknown> };
+    // Private reports have no public REST endpoint. Cite the tool without filters.
+    const source_path = path[0] === 'calls' && path[1] === 'insights' ? '/mcp#' + toolName : citation.pathname + citation.search;
+    const result = { source_path, status: response.status, ...body as Record<string, unknown> };
     const recovery = (body.error as { recovery?: { retryable: boolean } } | undefined)?.recovery;
     if (!response.ok && recovery?.retryable !== false && response.headers.has('retry-after')) {
       const seconds = Number(response.headers.get('retry-after'));

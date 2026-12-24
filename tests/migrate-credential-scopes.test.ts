@@ -6,7 +6,7 @@ const mcpModule = '../scripts/migrate-mcp-oauth.mjs';
 const scopesModule = '../scripts/credential-scope-sql.mjs';
 const { migrateConsoleStorage } = await import(consoleModule);
 const { migrateMcpOAuthStorage } = await import(mcpModule);
-const { CREDENTIAL_SCOPE_CHECK, CONSOLE_CREDENTIAL_SCOPE_CHECK } = await import(scopesModule);
+const { CREDENTIAL_SCOPE_CHECK, GRANT_SCOPE_CHECK, CONSOLE_CREDENTIAL_SCOPE_CHECK } = await import(scopesModule);
 
 const columns = {
   employee_api_keys: [['id', 'text'], ['employee_id', 'integer'], ['employee_email', 'text'], ['token_hash', 'text'], ['encrypted_token', 'text'], ['scopes', 'text[]'], ['expires_at', 'timestamp with time zone'], ['created_at', 'timestamp with time zone']],
@@ -74,7 +74,7 @@ function existingCatalog(kind: 'console' | 'mcp', options: { wrongSignature?: bo
     if (sql.includes('AS inheritance')) return { rows: [{ policies: 0, triggers: 0, rules: 0, inheritance: 0 }] };
     if (sql.startsWith('ALTER TABLE') && sql.includes('DROP CONSTRAINT')) {
       const table = catalog.find(table => sql.startsWith(`ALTER TABLE ${schema}.${table.name}`))!;
-      table.constraints.find(constraint => constraint.name === `${table.name}_scopes_check`)!.definition = `CHECK (${kind === 'console' ? CONSOLE_CREDENTIAL_SCOPE_CHECK : CREDENTIAL_SCOPE_CHECK})`;
+      table.constraints.find(constraint => constraint.name === `${table.name}_scopes_check`)!.definition = `CHECK (${kind === 'console' ? CONSOLE_CREDENTIAL_SCOPE_CHECK : table.name === 'oauth_grants' ? GRANT_SCOPE_CHECK : CREDENTIAL_SCOPE_CHECK})`;
     }
     if (sql.startsWith('COMMENT ON TABLE')) {
       const table = catalog.find(table => sql.startsWith(`COMMENT ON TABLE ${schema}.${table.name}`))!;
@@ -106,6 +106,7 @@ describe.each([
     expect(alterations).toHaveLength(upgraded.length);
     for (const name of upgraded) {
       const alteration = alterations.find(sql => sql.includes(`.${name}`))!;
+      expect(alteration.includes("array_position(scopes, 'calls.insights:read'")).toBe(name === 'oauth_grants');
       expect(alteration).toContain(kind === 'mcp' ? 'BETWEEN 1 AND 13' : 'BETWEEN 1 AND 12');
       expect(alteration.includes('calls.insights:read')).toBe(kind === 'mcp');
       expect(alteration).toContain('reviews:read');

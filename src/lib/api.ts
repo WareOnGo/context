@@ -1,6 +1,7 @@
 import { validateAnalyticsCapabilities } from './analytics-query';
 import { readReviewPipeline } from './review-pipeline';
 import { REVIEW_GUIDANCE, REVIEW_SCOPE, validateReviewRequest } from './review-pipeline-query';
+import { insightReports } from './tools/call-insights';
 import { readInsights } from './call-insights';
 import { validateInsights } from './call-insights-query';
 import { readCallPerformance } from './call-performance';
@@ -503,7 +504,7 @@ export async function handleApiRequest(request: Request, path: string[], depende
     const route = path.join('/');
     const operation = ['context', 'context.md', 'wiki/pages', 'wiki/search', 'warehouses', 'warehouses/filters',
       'warehouses/summary', 'crm/rfq-changes', 'crm/opportunities', 'crm/summary', 'crm/filters', 'crm/my-briefing',
-      'calls/capabilities', 'calls/summary', 'calls/assignments',
+      'calls/capabilities', 'calls/summary', 'calls/assignments', ...insightReports.map(name => 'calls/insights/' + name),
       'reviews', 'reviews/summary',
       'analytics/capabilities', 'analytics/ga4', 'analytics/search-console', 'analytics/google-ads', 'analytics/google-ads/filters', 'locations/resolve', 'mail/connection', 'mail/drafts', 'openapi.json'].includes(route)
       ? route : path.length === 3 && path[0] === 'crm' && path[1] === 'rfqs' ? 'crm/rfq/read'
