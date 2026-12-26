@@ -1,4 +1,5 @@
 import { MAX_MCP_BODY_BYTES } from './mcp-limits';
+import { auditSearchInput, auditSummaryInput, auditSearchOutput, auditSummaryOutput } from './audit-query';
 import { reviewSummaryInput, reviewSearchInput, reviewDetailInput,
   reviewSummaryOutput, reviewSearchOutput, reviewDetailOutput } from './review-pipeline-query';
 import { CALL_PERFORMANCE_SCOPE, callCapabilitiesInput, callSummaryInput, callSearchInput, callDetailInput,
@@ -12,7 +13,7 @@ import { handleApiRequest } from './api';
 import { crmTextGuidance } from './crm-presentation';
 import { insightInput, insightOutput, guidance as insightGuidance } from './call-insights-query';
 import { insightReports, insightCatalog } from './tools/call-insights';
-import { INSIGHTS_SCOPE, READ_SCOPES, type KeyRegistration, type Scope } from './auth';
+import { INSIGHTS_SCOPE, READ_SCOPES, scopeEnabled, type KeyRegistration, type Scope } from './auth';
 import { consoleOrigin } from './console-auth';
 import { HttpError } from './errors';
 import { authenticateMcpRequest, revalidateMcpGrant } from './mcp-oauth';
@@ -243,7 +244,7 @@ function registerTools(server: McpServer, key: KeyRegistration, request: Request
     // Precise locations and user-supplied Maps links must not enter citations.
     if (path[0] === 'locations') citation.search = '';
     // Caller work emails and cursors are unnecessary in shareable citations.
-    if (path[0] === 'calls' || path[0] === 'reviews') citation.search = '';
+    if (path[0] === 'calls' || path[0] === 'reviews' || path[0] === 'audit') citation.search = '';
     if (path[0] === 'warehouses' && !response.ok && body.error && typeof body.error === 'object'
       && (body.error as { code?: string }).code === 'UPLOADER_NAME_AMBIGUOUS') {
       body.error = { ...body.error, recovery: { retryable: false, action: 'correct_query',
@@ -268,7 +269,7 @@ function registerTools(server: McpServer, key: KeyRegistration, request: Request
     return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result, ...(!response.ok ? { isError: true } : {}) };
   };
   const register = toolRegistrar(server, key, prompts, platform);
-  const allowed = (scope: Scope) => key.scopes.includes(scope);
+  const allowed = (scope: Scope) => scopeEnabled(scope) && key.scopes.includes(scope);
   // Standard Claude connections inherit reports through their existing call-read grant.
   // Optional insights-only keys still cannot discover anything else.
   const isolated = allowed(INSIGHTS_SCOPE);
@@ -529,6 +530,14 @@ function registerTools(server: McpServer, key: KeyRegistration, request: Request
     inputSchema: locationInputSchema, outputSchema: output(locationOutputSchema),
     annotations: { ...annotations, openWorldHint: true },
   }, args => call(name, ['locations', 'resolve'], args)));
+  registerTool('audit_log_summary', name => register(name, {
+    title: 'Summarize dashboard audit activity', description: promptText('tool.audit_log_summary', prompts),
+    inputSchema: auditSummaryInput, outputSchema: output(auditSummaryOutput), annotations,
+  }, args => call(name, ['audit', 'summary'], args)));
+  registerTool('search_audit_events', name => register(name, {
+    title: 'Search dashboard audit history', description: promptText('tool.search_audit_events', prompts),
+    inputSchema: auditSearchInput, outputSchema: output(auditSearchOutput), annotations,
+  }, args => call(name, ['audit', 'events'], args)));
   registerTool('review_pipeline_summary', name => register(name, {
     title: 'Summarize warehouse review progress', description: promptText('tool.review_pipeline_summary', prompts),
     inputSchema: reviewSummaryInput, outputSchema: output(reviewSummaryOutput), annotations,
@@ -664,7 +673,7 @@ export async function handleMcpRequest(request: Request, overrides: Partial<McpD
     return response;
   } catch (error) {
     const safe = error instanceof HttpError ? error : new HttpError(503, 'MCP_UNAVAILABLE', 'The context connector is temporarily unavailable.');
-    if (safe.status === 401) headers.set('WWW-Authenticate', overrides.authenticationChallenge ?? `Bearer resource_metadata="${consoleOrigin()}/.well-known/oauth-protected-resource", scope="${READ_SCOPES.join(' ')}"`);
+    if (safe.status === 401) headers.set('WWW-Authenticate', overrides.authenticationChallenge ?? `Bearer resource_metadata="${consoleOrigin()}/.well-known/oauth-protected-resource", scope="${READ_SCOPES.filter(scopeEnabled).join(' ')}"`);
     if (safe.status === 405) headers.set('Allow', 'POST, OPTIONS');
     if ([429, 503].includes(safe.status)) headers.set('Retry-After', safe.status === 429 ? '60' : '10');
     return Response.json({ error: { code: safe.code, message: safe.message } }, { status: safe.status, headers });

@@ -10,6 +10,7 @@ export const READ_SCOPE_OPTIONS = [
   { value: 'analytics:read', label: 'Website and Ads analytics' },
   { value: 'cms:read', label: 'Website CMS pages and schemas' },
   { value: 'calls.performance:read', label: 'Caller performance and call analytics' },
+  { value: 'audit:read', label: 'Dashboard audit history and PPT creation' },
   { value: 'reviews:read', label: 'Warehouse review pipeline reports' },
 ] as const;
 

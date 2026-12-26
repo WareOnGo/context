@@ -21,6 +21,7 @@ const permissionLabels: Record<string, string> = {
   'cms:read': 'Website CMS pages and schemas (Analyst or Admin access)',
   'calls.performance:read': 'Caller performance and call analytics (Analyst or Admin access)',
   'calls.insights:read': 'Private call analytics (separate Analyst or Admin key only)',
+  'audit:read': 'Dashboard activity by employee, contact access and PPT generation (Analyst or Admin access)',
   'reviews:read': 'Warehouse review pipeline reports (Analyst or Admin access)',
   'gis:write': 'Create and undo own GIS points',
   'mail:drafts': 'Create and read own email drafts',

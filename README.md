@@ -4,6 +4,8 @@
 
 Read-only caller assignment reports are documented in [call performance setup and semantics](docs/call-performance.md), with scope and implementation boundaries in the [implementation plan](docs/call-performance-plan.md). They require current Analyst access and the explicit `calls.performance:read` grant.
 
+Read-only [dashboard audit reports](docs/dashboard-audit-connector.md) let Claude and Ramesh summarize employee activity and PPT creation or search individual events. Both tools require current Admin or Analyst access and `audit:read`. Leave `CONTEXT_AUDIT_ENABLED` off until the views and credential migrations are installed. [Installation and access](docs/dashboard-audit-connector.md#installation-and-access) covers the reporting views, credentials and client setup.
+
 Read-only [warehouse review reports](docs/review-pipeline.md) expose backlog, event activity, AI decisions and bounded history. They require current admin or Analyst access and an explicit `reviews:read` grant. Apply the source reporting views and credential-scope migrations before activation.
 
 A REST, Markdown, and remote MCP context service for employee AI tools. REST remains read-only; MCP additionally supports explicitly authorized GIS creation, guarded GIS compensation, employee Gmail draft creation/editing and new CRM RFQ creation. It combines reviewed company guides with permitted warehouse facts and CRM opportunities. Employees see leads they created or are assigned to; Analysts (including roster admins) see all mirrored leads. The same Next.js deployment hosts the `/mcp` endpoint and an employee console for agent setup, with Markdown editing for roster admins and Analysts.
@@ -210,6 +212,8 @@ Authorization: Bearer YOUR_EMPLOYEE_CONTEXT_KEY
 | `GET /api/v1/crm/opportunities/{id}/context` | Read one bounded notes, tasks, company or stage-history section | `crm:read` |
 | `GET /api/v1/crm/opportunities/{id}/assessment` | Check requirements and optionally compare up to five selected warehouses | `crm:read`; also `warehouses:read` when comparing properties |
 | `GET /api/v1/crm/my-briefing` | Get permitted facts for the employee's briefing | `crm:read` |
+| `GET /api/v1/audit/summary?activity=ppt_creation&group_by=actor` | Count PPT attempts, successes and other outcomes by account | `audit:read`, current Admin or Analyst |
+| `GET /api/v1/audit/events?warehouse_id=1234` | Search dashboard activity and follow `nextCursor` | `audit:read`, current Admin or Analyst |
 | `GET /api/v1/analytics/capabilities?source=google_ads` | Discover available analytics reports and definitions | `analytics:read`, current Analyst access |
 | `GET /api/v1/analytics/ga4` | Read bounded GA4 reports | `analytics:read`, current Analyst access |
 | `GET /api/v1/analytics/search-console` | Read bounded Google Search performance reports | `analytics:read`, current Analyst access |

@@ -8,7 +8,7 @@ const subject = 'google:107654321012345678901';
 const identity: ConsoleIdentity = { employeeId: 7, email: 'employee@wareongo.com', name: 'Test Employee', isAdmin: false, isAnalyst: false, scopes: ['knowledge:read'] };
 const roster = { id: 7, email: identity.email, name: identity.name, is_active: true, adminAccess: false, dashboardAccess: true, twenty_user_id: '11111111-1111-4111-8111-111111111111' };
 const now = Date.now();
-const env = { NODE_ENV: 'test' as const, CONTEXT_CONSOLE_ORIGIN: origin, CONTEXT_SESSION_SECRET: Buffer.alloc(32, 1).toString('base64url') };
+const env = { CONTEXT_AUDIT_ENABLED: 'true', NODE_ENV: 'test' as const, CONTEXT_CONSOLE_ORIGIN: origin, CONTEXT_SESSION_SECRET: Buffer.alloc(32, 1).toString('base64url') };
 beforeEach(() => { for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value); });
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 const cookieRequest = (cookie: string) => new Request(`${origin}/api/console/me`, { headers: { cookie } });
@@ -55,7 +55,7 @@ describe('Google employee sessions and current roster authorization', () => {
     const request = cookieRequest(sessionCookie({ isAdmin: true }));
     expect(await getConsoleIdentity(request, client)).toMatchObject({ employeeId: 7, isAdmin: false, isAnalyst: false, scopes: ['knowledge:read', 'warehouses:read', 'crm:read'] });
     query.mockResolvedValueOnce({ rows: [{ ...roster, adminAccess: true, dashboardAccess: false, twenty_user_id: null }] });
-    expect(await getConsoleIdentity(request, client)).toMatchObject({ isAdmin: true, isAnalyst: true, scopes: ['knowledge:read', 'warehouses:read', 'crm:read', 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read'] });
+    expect(await getConsoleIdentity(request, client)).toMatchObject({ isAdmin: true, isAnalyst: true, scopes: ['knowledge:read', 'warehouses:read', 'crm:read', 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read', 'audit:read'] });
     query.mockResolvedValueOnce({ rows: [{ ...roster, dashboardAccess: false, twenty_user_id: null }] });
     expect(await getConsoleIdentity(request, client)).toMatchObject({ isAdmin: false, isAnalyst: false, scopes: ['knowledge:read'] });
     query.mockResolvedValueOnce({ rows: [{ ...roster, is_active: false }] });
@@ -93,7 +93,7 @@ describe('Google employee sessions and current roster authorization', () => {
     const { client } = database([{ ...roster, ...permissions }]);
     const browser = await resolveConsoleEmployee(client, identity.email);
     const agent = await resolvePrincipal(client, { employeeId: identity.employeeId, id: 'synthetic-key', hash: 'a'.repeat(64), employeeEmail: identity.email,
-      scopes: ['knowledge:read', 'warehouses:read', 'crm:read', 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read'], expiresAt: '2099-01-01T00:00:00Z' });
+      scopes: ['knowledge:read', 'warehouses:read', 'crm:read', 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read', 'audit:read'], expiresAt: '2099-01-01T00:00:00Z' });
     expect(browser.scopes).toEqual(agent.scopes);
     expect(browser.isAdmin).toBe(permissions.adminAccess === true);
   });

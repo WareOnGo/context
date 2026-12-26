@@ -134,7 +134,7 @@ export async function migrateMcpOAuthStorage(client) {
           if (!constraint) fail('MCP_RELATION_INCOMPATIBLE');
           // Clients can advertise multiple scopes. Issued insights grants must be isolated.
           const needsIsolation = name === 'oauth_grants' && !constraint.definition.includes("array_position(scopes, 'calls.insights:read'");
-          if (needsIsolation || !['gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:read', 'cms:write', 'calls.performance:read', 'reviews:read', 'calls.insights:read'].every(scope => constraint.definition.includes(`'${scope}'`))) {
+          if (needsIsolation || !['gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:read', 'cms:write', 'calls.performance:read', 'reviews:read', 'audit:read', 'calls.insights:read'].every(scope => constraint.definition.includes(`'${scope}'`))) {
             // Migration preserves the scopes of stored registrations and grants.
             await client.query(`ALTER TABLE context_mcp_private.${name}
               DROP CONSTRAINT ${name}_scopes_check,

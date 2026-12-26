@@ -396,6 +396,32 @@ describe('MCP OAuth token lifecycle and employee isolation', () => {
     expect(db.state().grants.size).toBe(0);
   });
 
+  it('keeps new OAuth registrations compatible with pre-audit storage until activation', async () => {
+    vi.stubEnv('CONTEXT_AUDIT_ENABLED', undefined);
+    const db = database();
+    const client = await registered(db);
+    expect(client.scope).toContain('reviews:read');
+    expect(db.state().clients.get(client.client_id)?.scopes).not.toContain('audit:read');
+    expect(authorizationServerMetadata().scopes_supported).not.toContain('audit:read');
+    expect(protectedResourceMetadata().scopes_supported).not.toContain('audit:read');
+    expect(() => oauthScopes('audit:read')).toThrowError(expect.objectContaining({ error: 'invalid_scope' }));
+  });
+
+  it('intersects Claude audit consent with current employee access and removes the scope on demotion', async () => {
+    vi.stubEnv('CONTEXT_AUDIT_ENABLED', 'true');
+    const db = database();
+    db.roster.analystAccess = true;
+    vi.stubEnv('CONTEXT_API_KEYS_JSON', JSON.stringify([{ ...key, scopes: ['knowledge:read', 'audit:read'] }]));
+    const auth = await authorized(db, 'knowledge:read audit:read', 'knowledge:read audit:read');
+    const issued = await (await exchange(db, auth)).json();
+    const request = accessRequest(issued.access_token);
+    expect((await authenticateMcpRequest(request, db.deps)).scopes).toContain('audit:read');
+    db.roster.analystAccess = false;
+    expect((await authenticateMcpRequest(request, db.deps)).scopes).toEqual(['knowledge:read']);
+    db.roster.adminAccess = true;
+    expect((await authenticateMcpRequest(request, db.deps)).scopes).toContain('audit:read');
+  });
+
   it('grants the dedicated Claude key only insights and rechecks Analyst access on use', async () => {
     const db=database();
     db.roster.analystAccess=true;
@@ -410,8 +436,9 @@ describe('MCP OAuth token lifecycle and employee isolation', () => {
   });
 
   it('advertises supported reads and explicit actions while defaulting to reads', () => {
-    const scopes = [...key.scopes, 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read', 'calls.insights:read', 'gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:write'];
-    expect(oauthScopes(undefined)).toEqual([...key.scopes, 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read']);
+    vi.stubEnv('CONTEXT_AUDIT_ENABLED', 'true');
+    const scopes = [...key.scopes, 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read', 'audit:read', 'calls.insights:read', 'gis:write', 'mail:drafts', 'crm.rfq:write', 'crm.notes:write', 'cms:write'];
+    expect(oauthScopes(undefined)).toEqual([...key.scopes, 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read', 'audit:read']);
     expect(oauthScopes(null)).not.toContain('gis:write');
     expect(oauthScopes(null)).not.toContain('mail:drafts');
     expect(oauthScopes(null)).not.toContain('crm.rfq:write');

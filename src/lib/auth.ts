@@ -5,7 +5,7 @@ import { HttpError } from './errors';
 import { checkFailedCredential, noteFailedCredential } from './rate-limit';
 import { hasAnalystAccess, readRosterEmployees } from './employee-access';
 
-export const READ_SCOPES = ['knowledge:read', 'warehouses:read', 'crm:read', 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read'] as const;
+export const READ_SCOPES = ['knowledge:read', 'warehouses:read', 'crm:read', 'analytics:read', 'cms:read', 'calls.performance:read', 'reviews:read', 'audit:read'] as const;
 /** Supported permissions are not defaults: writes always need an explicit credential grant. */
 // This separate, single-purpose credential is never issued by routine console rotation.
 export const INSIGHTS_SCOPE = 'calls.insights:read' as const;
@@ -14,6 +14,11 @@ export const SCOPES = [...READ_SCOPES, INSIGHTS_SCOPE, 'gis:write', 'mail:drafts
  * console keys. Console issuance remains limited to READ_SCOPES. */
 export const RAMESH_ONLY_SCOPES = ['crm.requirements:write'] as const;
 export type Scope = typeof SCOPES[number] | typeof RAMESH_ONLY_SCOPES[number];
+// Keep stored keys readable across rollouts. Only issue and honor audit access
+// once the reporting views and credential constraints have been installed.
+export function scopeEnabled(scope: Scope) {
+  return scope !== 'audit:read' || process.env.CONTEXT_AUDIT_ENABLED === 'true';
+}
 export type Principal = { employeeId: number; email: string; scopes: Scope[]; keyId: string; twentyUserId?: string | null; isAnalyst: boolean;
   /** Current roster adminAccess. Only CRM requirement edits use it to reach every deal. */
   isAdmin?: boolean };
@@ -41,8 +46,8 @@ export function rosterReadScopes(employee: RosterAccess): Scope[] {
   if (hasAnalystAccess(employee)) scopes.push('analytics:read');
   if (hasAnalystAccess(employee)) scopes.push('cms:read');
   if (hasAnalystAccess(employee)) scopes.push('calls.performance:read');
-  if (hasAnalystAccess(employee)) scopes.push('reviews:read');
-  return scopes;
+  if (hasAnalystAccess(employee)) scopes.push('reviews:read', 'audit:read');
+  return scopes.filter(scopeEnabled);
 }
 
 /** Current application eligibility; intersect with the credential's explicit scopes before use. */

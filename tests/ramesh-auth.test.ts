@@ -27,7 +27,8 @@ beforeEach(async () => {
   vi.stubEnv('CONTEXT_CONSOLE_WRITES_ENABLED', 'true');
   vi.stubEnv('CONTEXT_RAMESH_PUBLIC_KEYS_JSON', JSON.stringify([registration]));
   rows = [employee()]; nonces = new Set();
-  db = { query: vi.fn(async (sql: string) => ({ rows: sql.includes('VerifiedNumber') ? rows : [] })) } as unknown as PoolClient;
+  db = { query: vi.fn(async (sql: string) => ({ rows: sql.includes('VerifiedNumber') ? rows
+    : sql.includes('context_audit_reporting.coverage') ? [{ recorded_events: 0, first_date: null, last_date: null }] : [] })) } as unknown as PoolClient;
   deps = { readTransaction: async work => work(db), now: Date.now, consumeNonce: vi.fn(async hash => {
     if (nonces.has(hash)) return false; nonces.add(hash); return true;
   }) };
@@ -202,6 +203,39 @@ describe('parallel MCP entry points', () => {
       const denied = await client.callTool({ name: 'read_crm_lead', arguments: { id: leadId } });
       expect(denied.isError).toBe(true);
       expect(JSON.stringify(denied)).not.toContain(description);
+    } finally { await client.close(); }
+  });
+
+  it('discovers and reads both audit tools through signed Ramesh requests only for current Admins and Analysts', async () => {
+    vi.stubEnv('CONTEXT_AUDIT_ENABLED', 'true');
+    registration.scopes.push('audit:read');
+    vi.stubEnv('CONTEXT_RAMESH_PUBLIC_KEYS_JSON', JSON.stringify([registration]));
+    const read: typeof handleApiRequest = (req, path, overrides) => handleApiRequest(req, path, {
+      ...overrides, transaction: async work => work(db), audit: vi.fn(),
+    });
+    const transport = new StreamableHTTPClientTransport(new URL(endpoint), { fetch: async (input, init) => {
+      const request = new Request(input, init);
+      return handleRameshMcpRequest(request.method === 'POST'
+        ? await signed({ content: await request.text(), claims: { scopes: registration.scopes } }) : request,
+        { auth: deps, read, prompts: async () => ({}), audit: vi.fn() });
+    } });
+    const client = new Client({ name: 'ramesh-audit-test', version: '1' });
+    try {
+      await client.connect(transport);
+      const names = ['audit_log_summary','search_audit_events'];
+      for (const role of ['adminAccess', 'analystAccess'] as const) {
+        rows[0][role] = true;
+        const { tools } = await client.listTools();
+        for (const name of names) {
+          const tool = tools.find(t => t.name === name)!;
+          expect(tool._meta?.['wareongo/context-read-v1']).toEqual({ requiredScopes: ['audit:read'], sourceFamily: 'audit' });
+          const result = await client.callTool({ name, arguments: { activity: 'ppt_creation' } });
+          expect(result.structuredContent).toMatchObject({ status: 200, data: { read_only: true } });
+        }
+        rows[0][role] = false;
+        expect((await client.listTools()).tools.some(t => names.includes(t.name))).toBe(false);
+        await expect(client.callTool({ name: names[1], arguments: {} })).rejects.toThrow('not found');
+      }
     } finally { await client.close(); }
   });
 

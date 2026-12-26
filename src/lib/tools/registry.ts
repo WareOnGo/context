@@ -11,6 +11,7 @@ import { TOOL_CATALOG, type ToolName, type ToolPlatform } from './catalog';
 
 export const TOOL_DISCOVERY_KEY = 'wareongo/tool-discovery-v1';
 export const CAPABILITIES = {
+  audit: 'Read dashboard events, employee activity, warehouse changes, contact access and PPT creation. Admin or Analyst access required.',
   reviews: 'Read warehouse review backlog, event activity, AI finding decisions and bounded review history. Admin or Analyst access; no pipeline actions.',
   calls: 'Read permitted CallOnGo analytics. Report units, recorded evidence and import coverage matter. Analyst or Admin access required.',
   context: 'Session capabilities, current clock and location resolution.',

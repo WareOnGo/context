@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import { HttpError } from './errors';
 
-type Config = { idColumn: string; idType: 'integer' | 'bigint' | 'uuid'; sortColumns: Record<string, string>; defaultSort?: string; filterContext?: unknown };
+type Config = { idColumn: string; idType: 'integer' | 'bigint' | 'uuid' | 'audit'; sortColumns: Record<string, string>; defaultSort?: string; filterContext?: unknown };
 function invalid(message: string): never { throw new HttpError(400, 'INVALID_QUERY', message); }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CURSOR_VERSION = 2;
 type Cursor = { v: number; sort: string; id: string | number; date: string | null; filter: string };
 function validId(value: unknown, type: Config['idType']) {
+  if (type === 'audit') return typeof value === 'string' && (UUID.test(value) || /^legacy_[0-9a-f]{32}$/.test(value));
   if (type === 'bigint') return typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
   return type === 'integer'
     ? ((typeof value === 'number' && Number.isSafeInteger(value)) || (typeof value === 'string' && /^[1-9]\d{0,9}$/.test(value)))
@@ -52,6 +53,7 @@ export function buildPagination(query: URLSearchParams, config: Config, bind: (v
   }))).digest('hex').slice(0, 24);
   const raw = query.get('cursor');
   const where: string[] = [];
+  let cursorDate: string | null = null;
   if (raw !== null) {
     if (/^[0-9]+$/.test(raw) || UUID.test(raw)) invalid('Legacy record-ID cursors are no longer supported. Restart the search without a cursor.');
     let cursor: Cursor;
@@ -66,6 +68,7 @@ export function buildPagination(query: URLSearchParams, config: Config, bind: (v
         || (cursor.date !== null && typeof cursor.date !== 'string') || (!sortColumn && cursor.date !== null)) throw new Error();
     } catch { invalid('Cursor does not match this search or is no longer supported. Keep the same filters and sort, or restart without a cursor.'); }
     const date = iso(cursor.date);
+    cursorDate = date;
     if (date !== cursor.date) invalid('Invalid date cursor. Restart the search without a cursor.');
     const id = bind(config.idType === 'integer' ? Number(cursor.id) : String(cursor.id).toLowerCase());
     if (sortColumn === null) where.push(`${config.idColumn} > ${id}`);
@@ -78,7 +81,7 @@ export function buildPagination(query: URLSearchParams, config: Config, bind: (v
     }
   }
   return {
-    sort, sortColumn, where,
+    sort, sortColumn, where, cursorDate,
     orderBy: sortColumn ? `${sortColumn} ${direction} NULLS LAST, ${config.idColumn} ASC` : `${config.idColumn} ASC`,
     cursorFor(row: { id: string | number; sort_value?: unknown }) {
       if (!validId(row.id, config.idType)) invalid('Invalid source identifier.');

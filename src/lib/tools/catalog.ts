@@ -5,6 +5,18 @@ import { insightCatalog } from './call-insights';
 
 export const TOOL_CATALOG = {
   ...insightCatalog,
+  audit_log_summary: {
+    title: 'Summarize dashboard audit activity', group: 'Dashboard audit', capability: 'audit',
+    platforms: ['claude', 'whatsapp'], loading: 'deferred',
+    description: 'Admin or Analyst access. Count recorded WAG activity by actor, IST day, field or outcome. For employee PPT counts use activity=ppt_creation and group_by=actor. ppt_created counts successful PPT events, retries separately, excluding previews and Excel. Distinguish automated approvals, backfills and edit-prefill contact reads. Defaults to all activities over seven IST dates. Set include_source_coverage=true only for the unfiltered history range and count. Use activity=submission_approve to count decisions. Split longer requests into consecutive windows up to 31 days. Use next_group_offset for further groups. Distinct counts can overlap.',
+    read: { requiredScopes: ['audit:read'], sourceFamily: 'audit' },
+  },
+  search_audit_events: {
+    title: 'Search dashboard audit history', group: 'Dashboard audit', capability: 'audit',
+    platforms: ['claude', 'whatsapp'], loading: 'deferred',
+    description: 'Admin or Analyst access. Find recorded WAG events by warehouse, work email, activity, field or event ID. Use activity=ppt_creation for PPT attempts, outcome=success for successes and check is_preview. Warehouse links can be inferred or requested. Legacy field lists are weaker evidence. Seven IST days by default, maximum 31 per window. Follow nextCursor with unchanged filters. For more warehouse IDs pass event_id and next_warehouse_offset as warehouse_offset. Filters and totals use all IDs. Pages are fresh snapshots. Use audit_log_summary for totals.',
+    read: { requiredScopes: ['audit:read'], sourceFamily: 'audit' },
+  },
   review_pipeline_summary: {
     title: 'Summarize warehouse review progress', group: 'Review pipeline', capability: 'reviews', platforms: ['claude', 'whatsapp'], loading: 'deferred',
     description: 'Admin or Analyst access: read warehouse review backlog by stage and employee, event activity with paired IST dates, or current AI finding decisions. Use summary for totals. Warehouses, reviews, fields and events are distinct; groups can overlap. Candidate approval, confirmed handoff and native verification are separate steps. Approval alone leaves AI review pending; ASSIGNED_LOCAL is staged only, and linked_review_id identifies a created native review. Waiting age is current-stage elapsed time, not effort or an SLA. AI outcomes are selected findings, not population accuracy. No writes.',

@@ -25,6 +25,13 @@ function issue(kind: 'api' | 'ramesh', scope?: string) {
 }
 
 describe.each(['api', 'ramesh'] as const)('%s credential provisioning', kind => {
+  it('issues audit reads only when requested and refuses audit writes', () => {
+    const issued = issue(kind, 'knowledge:read,audit:read');
+    expect(issued.result.status).toBe(0);
+    for (const key of issued.credentials()) expect(key.scopes).toEqual(['knowledge:read', 'audit:read']);
+    for (const key of issue(kind).credentials()) expect(key.scopes).not.toContain('audit:read');
+    expect(issue(kind, 'audit:write').result.status).toBe(1);
+  });
   it('accepts an explicit review read grant on the credential and its registration', () => {
     const issued = issue(kind, 'knowledge:read,reviews:read');
     expect(issued.result.status).toBe(0);

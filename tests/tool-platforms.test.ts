@@ -58,6 +58,7 @@ const names = (result: { tools: { name: string }[] }) => result.tools.map(tool =
 
 describe('platform-specific MCP tool availability', () => {
   it('keeps shared reads on both platforms and call insights only on Claude', async () => {
+    vi.stubEnv('CONTEXT_AUDIT_ENABLED', 'true');
     expect(key.scopes).not.toContain('gis:write');
     const expected = Object.entries(MCP_READ_CONTRACTS)
       .filter(([name, contract]) => !name.startsWith('cms_') && contract.requiredScopes.every(scope => key.scopes.includes(scope)))
@@ -65,6 +66,16 @@ describe('platform-specific MCP tool availability', () => {
     for (const platform of ['claude', 'whatsapp'] as const) {
       const allowed = expected.filter(name => platform === 'claude' || !name.startsWith('call_insights_'));
       expect(names((await rpc(platform, 'tools/list')).result).sort()).toEqual(allowed.sort());
+    }
+  });
+
+  it('withholds audit tools on both platforms until the reporting migrations are enabled', async () => {
+    vi.stubEnv('CONTEXT_AUDIT_ENABLED', undefined);
+    for (const platform of ['claude', 'whatsapp'] as const) {
+      const listed = names((await rpc(platform, 'tools/list')).result);
+      expect(listed).not.toContain('audit_log_summary');
+      expect(listed).not.toContain('search_audit_events');
+      expect(listed).toContain('search_knowledge');
     }
   });
 

@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { READ_SCOPES, SCOPES, type Scope } from './auth';
+import { READ_SCOPES, SCOPES, scopeEnabled, type Scope } from './auth';
 import { consoleOrigin, consoleSecret } from './console-auth';
 import { HttpError } from './errors';
 
@@ -26,10 +26,10 @@ export function oauthFail(error = 'invalid_request', description = 'The authoriz
   throw new OAuthError(error, description, status);
 }
 export function oauthScopes(value: unknown, fallback: readonly Scope[] = READ_SCOPES): Scope[] {
-  if (value === undefined || value === null) return [...fallback];
+  if (value === undefined || value === null) return fallback.filter(scopeEnabled);
   if (typeof value !== 'string' || value.length > SCOPES.join(' ').length) oauthFail('invalid_scope', 'Only supported scopes are available.');
   const scopes = value.split(' ');
-  if (!scopes.length || scopes.length > SCOPES.length || new Set(scopes).size !== scopes.length || scopes.some(scope => !(SCOPES as readonly Scope[]).includes(scope as Scope))) {
+  if (!scopes.length || scopes.length > SCOPES.length || new Set(scopes).size !== scopes.length || scopes.some(scope => !(SCOPES as readonly Scope[]).includes(scope as Scope) || !scopeEnabled(scope as Scope))) {
     oauthFail('invalid_scope', 'Only supported scopes are available.');
   }
   return scopes as Scope[];
@@ -164,8 +164,8 @@ export function authorizationServerMetadata() {
   const origin = consoleOrigin();
   return { issuer: origin, authorization_endpoint: `${origin}/oauth/authorize`, token_endpoint: `${origin}/oauth/token`, registration_endpoint: `${origin}/oauth/register`,
     revocation_endpoint: `${origin}/oauth/revoke`, response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'],
-    token_endpoint_auth_methods_supported: ['none'], revocation_endpoint_auth_methods_supported: ['none'], code_challenge_methods_supported: ['S256'], scopes_supported: [...SCOPES] };
+    token_endpoint_auth_methods_supported: ['none'], revocation_endpoint_auth_methods_supported: ['none'], code_challenge_methods_supported: ['S256'], scopes_supported: SCOPES.filter(scopeEnabled) };
 }
 export function protectedResourceMetadata() {
-  return { resource: mcpResource(), resource_name: 'Wareongo context and authorized actions', authorization_servers: [consoleOrigin()], scopes_supported: [...SCOPES], bearer_methods_supported: ['header'] };
+  return { resource: mcpResource(), resource_name: 'Wareongo context and authorized actions', authorization_servers: [consoleOrigin()], scopes_supported: SCOPES.filter(scopeEnabled), bearer_methods_supported: ['header'] };
 }

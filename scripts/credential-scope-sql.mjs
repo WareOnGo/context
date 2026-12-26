@@ -13,6 +13,7 @@ const standard = [
   'cms:write',
   'calls.performance:read',
   'reviews:read',
+  'audit:read',
 ];
 function check(scopes) {
   const names = scopes.map((scope) => `'${scope}'`).join(', ');
